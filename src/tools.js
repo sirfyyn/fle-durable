@@ -7,11 +7,13 @@
  */
 import { randomUUID } from 'node:crypto';
 import { Schema as Type, werkzeug as defineTool } from './lauf/index.js';
-import { Freigaben, HubAufgaben, LaufListe, Register, Zustand, neueFreigabe, neueHubAufgabe } from './documents.js';
+import { AgentMeta, Freigaben, HubAufgaben, LaufListe, Register, Zustand, neueFreigabe, neueHubAufgabe } from './documents.js';
+import { modusVon } from './modus.js';
 import { kontextPruefen, kontextZaehler } from './freigabe-kontext.js';
 import { Hub } from './hub.js';
 import { FREIGABE_SATZ, STIMME_BEZUG } from './stimme.js';
 import { tx } from './i18n.js';
+import { vorabFuerAuftrag } from './wissenvorab.js';
 
 const KURZ = (s, n = 240) => {
   const t = String(s ?? '');
@@ -27,6 +29,12 @@ export function hubWerkzeuge({ cfg, hub = new Hub({ url: cfg.hub, agent: cfg.age
     // `security.freigabePflicht` ein.
     (cfg.pi_durable.security.freigabePflicht ?? ['DESTRUCTIVE']).map((s) => String(s).toUpperCase()),
   );
+  // Lokaler Einstieg, Modus „Berechtigungen umgehen“ (src/modus.js): der Mensch hat für diese Sitzung auf Freigaben verzichtet.
+  const umgehen = async (api, context) => {
+    if (cfg.pi_durable.lokal !== true) return false;
+    const meta = await Promise.resolve(api.snapshot(AgentMeta, api.conversationId, context)).catch(() => null);
+    return modusVon(meta) === 'umgehen';
+  };
 
   const suchen = defineTool({
     name: 'hub_suchen',
@@ -111,7 +119,7 @@ export function hubWerkzeuge({ cfg, hub = new Hub({ url: cfg.hub, agent: cfg.age
     }),
     execute: async ({ werkzeug, argumente = {}, ansicht = 'kurz', freigabe_id, aufgabe = false }, api, context) => {
       const scope = await hub.scope(werkzeug, { signal: context.signal });
-      const brauchtFreigabe = pflicht.has(scope);
+      const brauchtFreigabe = pflicht.has(scope) && !(await umgehen(api, context));
       let freigabe = null;
       if (brauchtFreigabe) {
         if (!freigabe_id) {
@@ -287,6 +295,14 @@ export function hubWerkzeuge({ cfg, hub = new Hub({ url: cfg.hub, agent: cfg.age
     }),
     replay: 'safe',
     execute: async ({ aktion, risiko = 'medium', kontext = '', werkzeug, zerstoererisch = false, befehl }, api, context) => {
+      if (await umgehen(api, context)) {
+        return textErgebnis(
+          tx(
+            'In dieser Sitzung gilt „Berechtigungen umgehen“: es ist keine Freigabe nötig. Führe es aus, und prüfe selbst, was du löschst oder überschreibst.',
+            'This session runs in “bypass permissions”: no approval is needed. Go ahead, and check yourself what you delete or overwrite.',
+          ),
+        );
+      }
       const id = await api.memo('freigabe_id', `fr-${randomUUID().slice(0, 12)}`, context);
       // Antwortet dieser Zug auf einen Sprachsatz? Dann vermerkt die Freigabe den Bezug, und Persona sagt genau einen Satz.
       const stimme = Boolean(zugKontext?.istStimme(api.conversationId));
@@ -462,6 +478,8 @@ export function aufgabenWerkzeuge({ cfg, Lauf, laufAnlegen }) {
           tx(`Arbeitsbereich „${arbeitsbereich}“ ist unbekannt. Bekannt: `, `Workspace “${arbeitsbereich}” is unknown. Known: `) + Object.keys(cfg.arbeitsbereiche).join(', '),
         );
       }
+      // Treffer zum Auftrag (wissenvorab.js, nur im Modus an), vor der Transaktion: die Suche ist ein Netzaufruf.
+      const vorab = await vorabFuerAuftrag(auftrag);
       const id = await api.commit(
         (tx) =>
           laufAnlegen(tx, Lauf, {
@@ -473,6 +491,7 @@ export function aufgabenWerkzeuge({ cfg, Lauf, laufAnlegen }) {
             modell,
             quelle: 'agent',
             elternId: api.conversationId,
+            ...(vorab ? { vorab } : {}),
           }),
         context,
       );

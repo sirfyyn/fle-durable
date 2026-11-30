@@ -90,6 +90,54 @@ test('Zerstörendes bleibt gesperrt', () => {
   }
 });
 
+test('Neustart, Herunterfahren und Upgrade eines Knotens sperren (VPS-Vorfall 24.11.2026, Nr. 1271)', () => {
+  for (const c of [
+    'reboot',
+    'sudo reboot',
+    // Adresse aus dem Doku-Netz 203.0.113.0/24: Der Test geht mit in die öffentlichen Abzüge, eine echte Adresse hat dort nichts verloren.
+    'timeout 15 ssh root@203.0.113.8 "reboot" 2>&1',
+    "ssh root@203.0.113.8 'apt update && DEBIAN_FRONTEND=noninteractive apt upgrade -y'",
+    'apt-get -y dist-upgrade',
+    'apt full-upgrade',
+    'shutdown -r now',
+    'shutdown now',
+    'systemctl reboot',
+    'sudo poweroff',
+    'do-release-upgrade',
+    'echo ok; init 6',
+    "ssh vps 'uptime; reboot'",
+    'reboot -f',
+    'sudo -n reboot',
+  ]) {
+    assert.equal(sperrt('bash', { command: c }), true, c);
+    assert.equal(bash(c).regel, 'knoten-neustart', c);
+  }
+  for (const c of [
+    'cat /var/run/reboot-required 2>/dev/null || echo kein reboot-required',
+    'ls /var/run/reboot-required.pkgs',
+    "apt list --upgradable 2>/dev/null | grep -cE '^[a-z]'",
+    'apt update',
+    'systemctl restart nginx',
+    'unattended-upgrade --dry-run',
+    'journalctl -b -1 | grep -i shutdown',
+    'last reboot | head',
+    'journalctl -b -1 | grep -i reboot',
+    "grep -iE 'reboot|shutdown' /var/log/syslog",
+    'echo "reboot"',
+    'cat reboot-required',
+  ]) {
+    assert.equal(treffer(regeln, 'bash', { command: c }, CWD).some((u) => u.regel === 'knoten-neustart'), false, c);
+  }
+});
+
+test('Hook beforeTool: Neustart per knoten_befehl wird gesperrt und nennt freigabe_bitten', async () => {
+  const { beforeTool } = hookMit();
+  const g = await beforeTool(aufruf('knoten_befehl', { knoten: 'vps', befehl: 'apt upgrade -y && reboot' }), api, {});
+  assert.match(g.block, /Neustart, Herunterfahren oder Upgrade/);
+  assert.match(g.block, /freigabe_bitten/);
+  assert.equal(await beforeTool(aufruf('knoten_befehl', { knoten: 'vps', befehl: 'cat /var/run/reboot-required' }), api, {}), undefined);
+});
+
 test('rm -r ist nur ein Hinweis (das Katastrophale sperrt waechter.js), kubectl delete job ist erlaubt', () => {
   assert.equal(sperrt('bash', { command: 'rm -rf build' }), false);
   assert.deepEqual(hinweise('bash', { command: 'rm -rf build' }), ['rekursiv-loeschen']);
@@ -175,12 +223,32 @@ test('Hook afterTool: Hinweise stehen als Diagnose am Ergebnis, der Rest bleibt'
   assert.equal(await afterTool(aufruf('bash', { command: 'ls' }), result, api, {}), undefined);
 });
 
-test('Hook afterTool: Schreiben außerhalb nutzt den Ordner des Gesprächs für relative Pfade', async () => {
+test('Hook afterTool: der Ordner des Gesprächs ist schreibbar und gilt für relative Pfade; außerhalb bleibt der Hinweis (Mangel F2)', async () => {
+  // Sitzung mit gewähltem Ordner außerhalb der Arbeitsbereiche: Schreiben dort ist kein Fall für die Wache.
   const { afterTool } = hookMit({ cwdFuer: async () => '/opt/ganz-woanders' });
-  const r = await afterTool(aufruf('write', { path: 'notiz.md', content: '' }), { output: [] }, api, {});
-  assert.equal(r.diagnostics[0].code, 'wache:schreiben-ausserhalb');
+  assert.equal(await afterTool(aufruf('write', { path: 'notiz.md', content: '' }), { output: [] }, api, {}), undefined);
+  assert.equal(await afterTool(aufruf('edit', { path: '/opt/ganz-woanders/unter/a.md' }), { output: [] }, api, {}), undefined);
+  // Hinaus aus dem Ordner (absolut oder über ..): weiter der Hinweis; ein Nachbar mit gleichem Anfang zählt nicht als innen.
+  for (const path of ['/opt/anderswo/x.md', '../draussen.md', '/opt/ganz-woanders-nachbar/x.md']) {
+    const r = await afterTool(aufruf('write', { path, content: '' }), { output: [] }, api, {});
+    assert.equal(r?.diagnostics?.[0]?.code, 'wache:schreiben-ausserhalb', path);
+  }
+  // Ein cwd in den Argumenten des Aufrufs macht nichts schreibbar: das könnte das Modell selbst setzen.
+  const selbst = await afterTool(aufruf('write', { path: 'x.md', content: '', cwd: '/srv/fremd' }), { output: [] }, api, {});
+  assert.equal(selbst.diagnostics[0].code, 'wache:schreiben-ausserhalb');
   const { afterTool: innen } = hookMit({ cwdFuer: async () => CWD });
   assert.equal(await innen(aufruf('write', { path: 'notiz.md', content: '' }), { output: [] }, api, {}), undefined);
+});
+
+test('Texte: Ginnys Runner nennt Besitzer, der lokale Einstieg den Menschen', async () => {
+  const draussen = aufruf('write', { path: '/opt/anderswo/x.md', content: '' });
+  const persona = await hookMit().afterTool(draussen, { output: [] }, api, {});
+  assert.match(persona.diagnostics[0].message, /frage Besitzer \(freigabe_bitten\)/);
+  const lokal = await hookMit({ cfg: { arbeitsbereiche: { standard: { pfad: CWD, titel: 'Standard' } }, pi_durable: { lokal: true } } }).afterTool(draussen, { output: [] }, api, {});
+  assert.match(lokal.diagnostics[0].message, /frage den Menschen \(freigabe_bitten\)/);
+  assert.ok(!/Besitzer/.test(lokal.diagnostics[0].message));
+  assert.match(begruendung(bash('rm -rf x'), { lokal: true }), /Freigabe des Menschen/);
+  assert.match(begruendung(bash('rm -rf x')), /Besitzer' Freigabe/);
 });
 
 test('Arbeitsbereiche der Konfiguration sind schreibbar', async () => {

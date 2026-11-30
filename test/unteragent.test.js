@@ -135,6 +135,46 @@ test('direkt: Ergebnis, Art im Auftrag, Ordner geprüft, kurze Aufgabe abgewiese
   );
 });
 
+test('Vorabruf: die Treffer zum Auftrag liegen im Lauf und gehen mit dem Auftrag ans Kind (Nr. 1109)', async () => {
+  const gefragt = [];
+  let kindSah = '';
+  await mitRunner(
+    'vorab',
+    async ({ runner, cfg }) => {
+      const block = '[Wissen zu deinem Auftrag, vom Runner vorab gesucht. Nur Hinweise, prüfe sie am Ist-Zustand]\n- Qdrant: EG2-Umstellung [docs/current/REFLEX-LEITER.md#eg2]';
+      const { rufe, memo } = direkt(runner, cfg, { vorab: async (a) => (gefragt.push(a), block) });
+      const r = await rufe({ aufgabe: 'Prüfe die Qdrant-Sammlungen auf nomic', ordner: tmp });
+      assert.equal(r.details.status, 'abgeschlossen');
+      assert.deepEqual(gefragt, ['Prüfe die Qdrant-Sammlungen auf nomic']);
+      assert.equal(memo.get('unteragent_vorab'), block, 'gemerkt: eine Wiederholung legt denselben Block an');
+      const aufgabe = await runner.harness.getTask(Number(r.details.lauf), CTX);
+      assert.equal(aufgabe.input.vorab, block);
+      const [e] = await liste(runner);
+      assert.ok(!e.auftrag.includes('vorab gesucht'), 'die Liste zeigt den Auftrag ohne Block');
+      assert.match(kindSah, /Prüfe die Qdrant-Sammlungen auf nomic[\s\S]*\[Wissen zu deinem Auftrag[\s\S]*EG2-Umstellung/, 'das Kind bekommt Auftrag und Treffer');
+    },
+    [
+      (context) => {
+        kindSah = JSON.stringify(context.messages ?? context);
+        return fauxAssistantMessage('Fertig, Sammlungen geprüft');
+      },
+    ],
+  );
+});
+
+test('ohne Treffer bleibt der Auftrag, wie er ist', async () => {
+  await mitRunner(
+    'ohne-vorab',
+    async ({ runner, cfg }) => {
+      const { rufe } = direkt(runner, cfg, { vorab: async () => '' });
+      const r = await rufe({ aufgabe: 'Prüfe die Qdrant-Sammlungen auf nomic', ordner: tmp });
+      assert.equal(r.details.status, 'abgeschlossen');
+      assert.equal((await runner.harness.getTask(Number(r.details.lauf), CTX)).input.vorab, null);
+    },
+    [fauxAssistantMessage('Fertig')],
+  );
+});
+
 test('Plätze: der dritte wird sofort abgewiesen; ein gestorbener Lauf über seine Frist hält keinen Platz', async () => {
   await mitRunner('plaetze', async ({ runner, cfg }) => {
     const belege = (frist) =>

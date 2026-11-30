@@ -15,7 +15,8 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { AgentMeta, LaufListe } from './documents.js';
-import { KONTEXT, Schema as Type, werkzeug as defineTool } from './lauf/index.js';
+import { vorabFuerAuftrag } from './wissenvorab.js';
+import { KONTEXT, Schema as Type, agentVon, werkzeug as defineTool, gespraechOeffnen } from './lauf/index.js';
 import { tx } from './i18n.js';
 
 export const PLAETZE = 2;
@@ -28,7 +29,7 @@ const QUELLE = 'unteragent';
 
 const text = (t, details) => ({ output: [{ type: 'text', text: t }], ...(details !== undefined ? { details } : {}) });
 
-function auftragFuer(aufgabe, art) {
+function auftragFuer(aufgabe, art, lokal = false) {
   const regel = art === 'arbeiten'
     ? tx('Du darfst Befehle ausführen und Dateien ändern.', 'You may run commands and change files.')
     : tx('Nur lesen und nachsehen: Ändere nichts und führe nichts aus, was etwas verändert.', 'Only read and look things up: change nothing and run nothing that changes anything.');
@@ -38,6 +39,15 @@ function auftragFuer(aufgabe, art) {
       'You are a subagent. Do exactly this task with your tools. You have no way back: do not ask, make reasonable assumptions and name them.',
     ),
     regel,
+    // Nur lokal: dort gäbe es sonst Arbeit, die niemand mehr sieht (Freigabe im Kind, Job nach dem Ergebnis).
+    ...(lokal
+      ? [
+          tx(
+            'Zerstörendes führst du nicht aus und bittest auch nicht um Freigabe: nenne den Befehl im Ergebnis. Einen Hintergrundjob, den du startest, wartest du selbst ab (hintergrund_ausgabe mit warten_sekunden), bevor du antwortest.',
+            'You run nothing destructive and do not ask for approval: name the command in the result. A background job you start you wait for yourself (hintergrund_ausgabe with warten_sekunden) before you answer.',
+          ),
+        ]
+      : []),
     tx(
       'Deine letzte Nachricht ist das Ergebnis und geht unverändert an den Auftraggeber: knapp, mit Belegen, ohne Einleitung. Wenn etwas nicht geht, sag genau was.',
       'Your last message is the result and goes unchanged to whoever asked: short, with evidence, no preamble. If something does not work, say exactly what.',
@@ -68,20 +78,35 @@ const schlafen = (ms, signal) =>
  * @param harness  () => der offene Harness (das Werkzeug entsteht vor ihm)
  * @param Lauf, laufAnlegen  die Aufgabe aus lauf.js
  * @param cwdFuer  (conversationId) => Ordner des Gesprächs, wenn kein `ordner` angegeben ist
+ * @param lokal    der lokale Einstieg (Paket A3 in docs/current/FYOS-AGENT-LOKAL-PLAN.md): eigene Beschreibung ohne Desktop, Browser und
+ *                 `aufgabe_starten`, und das Kind fragt dasselbe Modell wie sein Auftraggeber (der Mensch wartet auf beide)
  */
-export function unteragentWerkzeuge({ cfg, harness, Lauf, laufAnlegen, cwdFuer, fristMinS = FRIST_MIN_S, schrittMs = 500, jetzt = () => Date.now() } = {}) {
+export function unteragentWerkzeuge({ cfg, harness, Lauf, laufAnlegen, cwdFuer, fristMinS = FRIST_MIN_S, schrittMs = 500, jetzt = () => Date.now(), lokal = false, vorab = vorabFuerAuftrag } = {}) {
   const werkzeug = defineTool({
     name: 'unteragent',
-    description: tx(
-      'Gibt eine in sich geschlossene Aufgabe an einen Unteragenten (du selbst in einem eigenen Gespräch, mit frischem Kontext und allen Werkzeugen) und wartet auf sein Ergebnis. ' +
-        `Höchstens ${PLAETZE} gleichzeitig; zwei Aufrufe in einer Antwort laufen nebeneinander. Die Aufgabe muss Pfade, Ziel und gewünschte Antwortform selbst nennen, er kennt dieses Gespräch nicht. ` +
-        'art=lesen (Vorgabe) soll nur nachsehen, art=arbeiten darf ändern. Desktop und Browser gibt es nur einmal: gib sie nicht zwei zugleich. ' +
-        'Für lange Arbeit, auf die du nicht warten willst, nimm aufgabe_starten. Sein Ergebnis prüfst du, bevor du es weitergibst.',
-      'Hands a self-contained task to a subagent (yourself in a separate conversation, with fresh context and all tools) and waits for the result. ' +
-        `At most ${PLAETZE} at a time; two calls in one answer run side by side. The task must name paths, goal and the wanted answer itself, the subagent does not know this conversation. ` +
-        'art=lesen (default) should only look things up, art=arbeiten may change things. There is only one desktop and browser: do not give them to two at once. ' +
-        'For long work you do not want to wait for, use aufgabe_starten. Check the result before you pass it on.',
-    ),
+    description: lokal
+      ? tx(
+          'Gibt eine in sich geschlossene Aufgabe an einen Unteragenten (du selbst in einem eigenen Gespräch, mit frischem Kontext und denselben Werkzeugen) und wartet auf sein Ergebnis. ' +
+            'Nimm ihn für Nachforschungen, die viele Dateien berühren, und für abgegrenzte Teilarbeiten: dein Kontext bleibt klein, du bekommst nur das Ergebnis. ' +
+            `Höchstens ${PLAETZE} gleichzeitig; zwei Aufrufe in einer Antwort laufen nebeneinander. Die Aufgabe muss Pfade, Ziel und gewünschte Antwortform selbst nennen, er kennt dieses Gespräch nicht. ` +
+            'art=lesen (Vorgabe) soll nur nachsehen, art=arbeiten darf ändern; zwei, die arbeiten, bekommen getrennte Dateien. ' +
+            'Sein Ergebnis prüfst du, bevor du es weitergibst.',
+          'Hands a self-contained task to a subagent (yourself in a separate conversation, with fresh context and the same tools) and waits for the result. ' +
+            'Use it for research that touches many files and for well-bounded parts of the work: your context stays small, you only get the result. ' +
+            `At most ${PLAETZE} at a time; two calls in one answer run side by side. The task must name paths, goal and the wanted answer itself, the subagent does not know this conversation. ` +
+            'art=lesen (read, the default) should only look things up, art=arbeiten (work) may change things; two that work get separate files. ' +
+            'Check the result before you pass it on.',
+        )
+      : tx(
+          'Gibt eine in sich geschlossene Aufgabe an einen Unteragenten (du selbst in einem eigenen Gespräch, mit frischem Kontext und allen Werkzeugen) und wartet auf sein Ergebnis. ' +
+            `Höchstens ${PLAETZE} gleichzeitig; zwei Aufrufe in einer Antwort laufen nebeneinander. Die Aufgabe muss Pfade, Ziel und gewünschte Antwortform selbst nennen, er kennt dieses Gespräch nicht. ` +
+            'art=lesen (Vorgabe) soll nur nachsehen, art=arbeiten darf ändern. Desktop und Browser gibt es nur einmal: gib sie nicht zwei zugleich. ' +
+            'Für lange Arbeit, auf die du nicht warten willst, nimm aufgabe_starten. Sein Ergebnis prüfst du, bevor du es weitergibst.',
+          'Hands a self-contained task to a subagent (yourself in a separate conversation, with fresh context and all tools) and waits for the result. ' +
+            `At most ${PLAETZE} at a time; two calls in one answer run side by side. The task must name paths, goal and the wanted answer itself, the subagent does not know this conversation. ` +
+            'art=lesen (default) should only look things up, art=arbeiten may change things. There is only one desktop and browser: do not give them to two at once. ' +
+            'For long work you do not want to wait for, use aufgabe_starten. Check the result before you pass it on.',
+        ),
     parameters: Type.Object({
       aufgabe: Type.String({ minLength: 10, maxLength: AUFGABE_MAX }),
       art: Type.Optional(Type.Union([Type.Literal('lesen'), Type.Literal('arbeiten')])),
@@ -112,7 +137,18 @@ export function unteragentWerkzeuge({ cfg, harness, Lauf, laufAnlegen, cwdFuer, 
       const fristS = Number.isInteger(p?.frist_s) ? Math.min(FRIST_MAX_S, Math.max(fristMinS, p.frist_s)) : FRIST_VORGABE_S;
       const anfrage = typeof api?.memo === 'function' ? await api.memo('unteragent_anfrage', randomUUID(), context) : randomUUID();
       const t0 = jetzt();
+      // Lokal fragt das Kind dasselbe Modell wie sein Auftraggeber; im vollen Runner bleibt es beim Standardmodell des Laufs.
+      let modell = null;
+      if (lokal && elternId !== undefined) {
+        const eltern = await gespraechOeffnen(h, elternId).catch(() => null);
+        const agent = eltern ? await agentVon(eltern).catch(() => null) : null;
+        modell = agent?.model?.modelId ?? null;
+      }
 
+      // Treffer zum Auftrag (wissenvorab.js, nur im Modus an), vor der Transaktion: die Suche ist ein Netzaufruf. Gemerkt, damit eine
+      // Wiederholung des Werkzeugs nach einem Neustart dasselbe anlegt.
+      const gesucht = await vorab(aufgabe);
+      const vorabBlock = typeof api?.memo === 'function' ? await api.memo('unteragent_vorab', gesucht, context) : gesucht;
       // In einer Transaktion: Platz prüfen und Lauf anlegen, damit zwei Aufrufe in einer Antwort nicht beide den letzten Platz bekommen.
       let id = null;
       let bis = t0 + fristS * 1000;
@@ -128,11 +164,14 @@ export function unteragentWerkzeuge({ cfg, harness, Lauf, laufAnlegen, cwdFuer, 
         // Ein Eintrag über seine Frist hinaus zählt nicht mehr: ein gestorbener Lauf darf keinen Platz für immer halten.
         const belegt = alle.filter((e) => e.quelle === QUELLE && e.status === 'laeuft' && Number(e.frist_bis ?? 0) > t0).length;
         if (belegt >= PLAETZE) return;
-        id = await laufAnlegen(doc, Lauf, { titel: titelVon(aufgabe), auftrag: auftragFuer(aufgabe, art), cwd: ordner, quelle: QUELLE, elternId });
+        id = await laufAnlegen(doc, Lauf, { titel: titelVon(aufgabe), auftrag: auftragFuer(aufgabe, art, lokal), cwd: ordner, quelle: QUELLE, elternId, ...(modell ? { modell } : {}), ...(vorabBlock ? { vorab: vorabBlock } : {}) });
         const e = liste.eintraege[String(id)];
         e.anfrage = anfrage;
         e.frist_bis = bis;
         e.art = art;
+        // Wer gefragt hat: die Oberfläche hängt den Unteragenten an sein Gespräch, und die Fertigmeldung eines Jobs, den er
+        // startet, geht an den Auftraggeber (ingress.js).
+        e.eltern = elternId ?? null;
       }, context);
       if (id === null) {
         return text(tx(

@@ -60,12 +60,41 @@ export function praefixStabil(context) {
 }
 
 /**
- * Hüllt die `stream`/`streamSimple`-Funktionen einer API so, dass jede Anfrage den festen Kopf bekommt und den
- * Aufruferkopf `X-FYOS-Aufrufer` trägt (aufrufer.js). Der Header ändert den Prompt nicht.
+ * Das Denkbudget je Aufrufer aus der Konfiguration: `sprache.agent.denken: false` gibt dem Sprachgespräch (Aufrufer `sprache`)
+ * das Budget 0, sonst gilt nichts (null). Besitzer 28.11.2026, Nr. 1356: Der erste Satz kam über den Runner nach 2,57 s statt 0,63 s
+ * bei Kate direkt ohne Denken. `thinking_budget_tokens` statt `enable_thinking: false`, weil Kates Vorlage mit Letzterem den
+ * Systemkopf ändert und den Prompt-Cache verfehlt (Befund 26.11., kurzverdichtung.js).
  */
-export function praefixHuelle({ stream, streamSimple }) {
+export function denkBudgetAusKonfig(cfg) {
+  const aus = cfg?.sprache?.agent?.denken === false;
+  return (aufrufer) => (aus && aufrufer === 'sprache' ? 0 : null);
+}
+
+/** Die Optionen mit `thinking_budget_tokens` im Anfragekörper; ein schon gesetzter `onPayload` läuft zuerst. */
+export function mitDenkBudget(options, budget) {
+  if (budget === null || budget === undefined) return options;
+  const vorher = options?.onPayload;
   return {
-    stream: (model, context, options) => stream(model, praefixStabil(context), mitAufruferKopf(options, aufruferVon(context))),
-    streamSimple: (model, context, options) => streamSimple(model, praefixStabil(context), mitAufruferKopf(options, aufruferVon(context))),
+    ...(options ?? {}),
+    onPayload: async (koerper, model) => {
+      const k = (await vorher?.(koerper, model)) ?? koerper;
+      return { ...k, thinking_budget_tokens: budget };
+    },
+  };
+}
+
+/**
+ * Hüllt die `stream`/`streamSimple`-Funktionen einer API so, dass jede Anfrage den festen Kopf bekommt und den
+ * Aufruferkopf `X-FYOS-Aufrufer` trägt (aufrufer.js). Der Header ändert den Prompt nicht. `denkBudget(aufrufer)` (optional)
+ * setzt je Aufrufer ein Denkbudget im Anfragekörper (siehe `denkBudgetAusKonfig`).
+ */
+export function praefixHuelle({ stream, streamSimple }, { denkBudget = () => null } = {}) {
+  const optionen = (context, options) => {
+    const art = aufruferVon(context);
+    return mitDenkBudget(mitAufruferKopf(options, art), denkBudget(art));
+  };
+  return {
+    stream: (model, context, options) => stream(model, praefixStabil(context), optionen(context, options)),
+    streamSimple: (model, context, options) => streamSimple(model, praefixStabil(context), optionen(context, options)),
   };
 }

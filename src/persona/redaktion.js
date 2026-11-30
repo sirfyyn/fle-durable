@@ -21,6 +21,7 @@
  * wird `structuredOutput` nicht verworfen — das bräche Werkzeuge mit Ausgabeschema —, sondern in allen
  * Textwerten gleich geschwärzt.
  */
+import { tx } from '../i18n.js';
 import { WERKZEUG_AUFRUF as ToolTask, haken as hook } from '../lauf/index.js';
 
 export const ERSATZ = '[geschwärzt]';
@@ -349,6 +350,32 @@ export function jsonSchwaerzen(wert, kontext = {}) {
   return wert;
 }
 
+/** Wie oft die Schwärzungsmarke in den Textteilen eines Ergebnisses steht. */
+function markenZaehlen(inhalt) {
+  let n = 0;
+  for (const teil of inhalt ?? []) if (teil?.type === 'text' && typeof teil.text === 'string') n += teil.text.split(ERSATZ).length - 1;
+  return n;
+}
+
+/**
+ * Hinweis ans Modell, wenn eine gelesene Datei geschwärzt ankam (Mangel F13, 11.11.2026): Die Muster treffen auch gewöhnlichen
+ * Quelltext (`const token = …`, Commit-Hashes, Prüfsummen). Schreibt das Modell so Gelesenes zurück, steht die Marke in der Datei.
+ */
+export function leseHinweis(zahl) {
+  return {
+    severity: 'warn',
+    code: 'redaktion:gelesen',
+    message: tx(
+      `Redaktion: ${zahl} Stelle(n) dieser Datei kamen geschwärzt an (${ERSATZ}); die Datei selbst ist unverändert. ` +
+        'Schreibe diesen Text nicht mit write zurück und nimm keine geschwärzte Stelle in old_string oder new_string von edit: ' +
+        'ändere nur Zeilen ohne Marke, oder benutze einen Befehl, der die Stelle ändert, ohne sie auszugeben.',
+      `Redaction: ${zahl} place(s) of this file arrived redacted (${ERSATZ}); the file itself is unchanged. ` +
+        'Do not write this text back with write and do not put a redacted place into old_string or new_string of edit: ' +
+        'change only lines without the mark, or use a command that changes the place without printing it.',
+    ),
+  };
+}
+
 export function redaktionHooks() {
   const schwaerzer = hook(ToolTask, {
     afterTool: async (call, result) => {
@@ -358,6 +385,10 @@ export function redaktionHooks() {
       if (!neu) return undefined;
       const aus = { ...result, output: neu };
       if (result.structuredOutput !== undefined) aus.structuredOutput = jsonSchwaerzen(result.structuredOutput, kontext);
+      if (call?.name === 'read') {
+        const zahl = Math.max(1, markenZaehlen(neu) - markenZaehlen(result.output));
+        aus.diagnostics = [...(result.diagnostics ?? []), leseHinweis(zahl)];
+      }
       return aus;
     },
   });

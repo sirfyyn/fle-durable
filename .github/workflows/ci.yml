@@ -18,7 +18,6 @@ jobs:
         with: { node-version: '${{ matrix.node }}' }
       - run: npm ci --ignore-scripts
       - run: npm test
-      - run: node src/main.js check-source ./examples/folder-source.js
   clean:
     runs-on: ubuntu-latest
     steps:

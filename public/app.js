@@ -637,9 +637,21 @@ function verarbeiteEreignisse(ereignisse) {
           }
           if (a.type === 'text_start' || a.type === 'thinking_start' || a.type === 'toolcall_start') {
             S.liveMessage.content = Array.isArray(S.liveMessage.content) ? S.liveMessage.content : [];
-            if (a.type === 'text_start') S.liveMessage.content[a.contentIndex] = { type: 'text', text: '' };
-            else if (a.type === 'thinking_start') S.liveMessage.content[a.contentIndex] = { type: 'thinking', thinking: '' };
-            else S.liveMessage.content[a.contentIndex] = { type: 'toolCall', id: a.block?.id, name: a.block?.name, arguments: a.block?.arguments ?? {} };
+            // Der Block kann beim Start schon Text tragen (das Modell liefert das erste Stück zusammen mit dem Blockanfang);
+            // früher begann die Anzeige leer und die ersten Zeichen fehlten (Besitzer 11.11.2026). Der mitgeschickte Block kann
+            // aber auch schon die Stücke enthalten, die im selben Stapel noch als Deltas folgen: die ziehen wir ab, sonst
+            // stünde das Ende doppelt da.
+            const feld = a.type === 'text_start' ? 'text' : 'thinking';
+            if (a.type !== 'toolcall_start') {
+              const deltaTyp = feld === 'text' ? 'text_delta' : 'thinking_delta';
+              const folgt = aenderungen.slice(aenderungen.indexOf(a) + 1)
+                .filter((b) => b.type === deltaTyp && b.contentIndex === a.contentIndex).map((b) => String(b.delta ?? '')).join('');
+              let anfang = String(a.block?.[feld] ?? '');
+              if (folgt && anfang.endsWith(folgt)) anfang = anfang.slice(0, anfang.length - folgt.length);
+              S.liveMessage.content[a.contentIndex] = feld === 'text' ? { type: 'text', text: anfang } : { type: 'thinking', thinking: anfang };
+              continue;
+            }
+            S.liveMessage.content[a.contentIndex] = { type: 'toolCall', id: a.block?.id, name: a.block?.name, arguments: a.block?.arguments ?? {} };
             continue;
           }
           if (a.type === 'text_delta' || a.type === 'thinking_delta') {

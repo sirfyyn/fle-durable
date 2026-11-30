@@ -165,16 +165,36 @@ export const AgentMeta = defineDoc({
   checkpointWhen: ohneCheckpoint,
 });
 
+/**
+ * Die Aufgabenliste eines Gesprächs, die der Agent selbst führt (Werkzeug `todo`, src/aufgabenliste.js; Paket A2 in
+ * docs/current/FYOS-AGENT-LOKAL-PLAN.md). Je Gespräch ein Dokument: die Oberfläche liest es, auch wenn der Werkzeugaufruf
+ * längst aus dem aktiven Fenster verdichtet ist. Nicht zu verwechseln mit `LaufListe` (lange Läufe).
+ */
+export const Aufgabenliste = defineDoc({
+  kind: 'fyos.aufgabenliste',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  fork: 'current',
+  initial: () => ({ version: 1, eintraege: [], geaendert: null }),
+  checkpointWhen: ohneCheckpoint,
+});
+
+/** So viel eines Shell-Befehls hält eine Freigabe fest; ein längerer lässt sich dem Menschen nicht ganz zeigen (src/modus.js). */
+export const BEFEHL_GRENZE = 4000;
+
 /** Ein Eintrag der Freigabeliste. */
 /**
  * `kontext`: Kurzkontext von 3 bis 5 Sätzen (Entscheidung 586), geprüft in freigabe-kontext.js. `kontextHerkunft`: 'modell'
  * (vom Modell geschrieben) oder 'rueckfall' (vom Runner erzeugt); fehlt bei älteren Einträgen.
  */
-export function neueFreigabe({ id, conversationId, taskId, aktion, risiko, kontext, kontextHerkunft, zerstoererisch, werkzeug, befehl, bezug, art }) {
-  const karte = art === 'karte';
+export function neueFreigabe({ id, conversationId, taskId, aktion, risiko, kontext, kontextHerkunft, zerstoererisch, werkzeug, befehl, bezug, art, wartet, regel, sitzungMoeglich, plan }) {
+  // `plan` (lokaler Einstieg, src/modus.js): der Plan des Agenten im Modus „planen“; entschieden wird wie bei einer Karte.
+  const istPlan = art === 'plan';
+  const karte = art === 'karte' || istPlan;
   return {
     // `karte`: eine Entscheidung ohne Zerstörendes, mit Ja, Nein und Ändern (Nr. 827). Sie erlaubt weder Befehl noch Werkzeug.
-    art: karte ? 'karte' : 'freigabe',
+    art: istPlan ? 'plan' : karte ? 'karte' : 'freigabe',
     // Woher der Auftrag kam (z. B. `stimme`); entschieden wird trotzdem nur in der App.
     bezug: bezug ? String(bezug).slice(0, 64) : null,
     id,
@@ -188,11 +208,19 @@ export function neueFreigabe({ id, conversationId, taskId, aktion, risiko, konte
     zerstoererisch: !karte && (!!zerstoererisch || risiko === 'high'),
     werkzeug: !karte && werkzeug ? String(werkzeug).slice(0, 120) : null,
     // Bei einer Freigabe für einen Shell-Befehl: genau dieser Befehl (siehe freigabe-befehl.js).
-    befehl: !karte && befehl ? String(befehl).slice(0, 4000) : null,
+    befehl: !karte && befehl ? String(befehl).slice(0, BEFEHL_GRENZE) : null,
     status: 'offen',
     erstellt: Date.now(),
     entschieden: null,
     entschiedenVon: null,
     notiz: null,
+    // Nur gesetzt, wenn gebraucht (lokaler Einstieg): ältere Einträge und der volle Runner bleiben, wie sie sind.
+    // `wartet`: ein Werkzeugaufruf hält an, bis entschieden ist (src/rueckfrage.js); die Entscheidung weckt dann niemanden.
+    ...(wartet ? { wartet: true } : {}),
+    // `regel`: wofür die Zustimmung gilt (z. B. `regel:force-push`, `befehl:npm`, `datei`); mit `sitzungMoeglich` kann der Mensch
+    // sie für den Rest der Sitzung geben.
+    ...(regel ? { regel: String(regel).slice(0, 80) } : {}),
+    ...(sitzungMoeglich ? { sitzungMoeglich: true } : {}),
+    ...(istPlan ? { plan: String(plan ?? '').slice(0, 12000) } : {}),
   };
 }

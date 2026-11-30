@@ -17,6 +17,7 @@ import { Freigaben, LaufListe, neueFreigabe } from './documents.js';
 import { providerFuerModell } from './provider-kette.js';
 import { aufruferMerken } from './aufrufer.js';
 import { kontextFallback, kontextZaehler } from './freigabe-kontext.js';
+import { tx } from './i18n.js';
 
 /** Text aus einem Assistant-Eintrag; Werkzeugaufrufe werden zu einer kurzen Spur. */
 export function antwortText(entry) {
@@ -32,15 +33,18 @@ export function antwortText(entry) {
 
 function kindAnweisung(input) {
   return [
-    'Du bist ein FYOS-Lauf. Du arbeitest einen konkreten Auftrag ab und lieferst am Ende ein Ergebnis.',
-    `Titel: ${input.titel}`,
+    tx('Du bist ein FYOS-Lauf. Du arbeitest einen konkreten Auftrag ab und lieferst am Ende ein Ergebnis.', 'You are a run. You work through one concrete task and deliver a result at the end.'),
+    tx(`Titel: ${input.titel}`, `Title: ${input.titel}`),
     input.freigabe
-      ? 'Vor dem Abschluss entscheidet ein Mensch über die Freigabe. Beschreibe im Ergebnis klar, was du getan hast und was noch fehlt.'
-      : 'Arbeite eigenständig; ein Mensch kann jederzeit eingreifen.',
-    'Erfinde keine Zustände. Wenn du etwas nicht getan hast, sage das.',
-    'Antworte auf Deutsch, knapp und mit Belegen (Pfade, Werkzeugnamen, Ergebnisse).',
+      ? tx(
+          'Vor dem Abschluss entscheidet ein Mensch über die Freigabe. Beschreibe im Ergebnis klar, was du getan hast und was noch fehlt.',
+          'Before the end a person decides on the approval. Say clearly in the result what you did and what is still missing.',
+        )
+      : tx('Arbeite eigenständig; ein Mensch kann jederzeit eingreifen.', 'Work on your own; a person can step in at any time.'),
+    tx('Erfinde keine Zustände. Wenn du etwas nicht getan hast, sage das.', 'Do not invent states. If you did not do something, say so.'),
+    tx('Antworte auf Deutsch, knapp und mit Belegen (Pfade, Werkzeugnamen, Ergebnisse).', 'Answer briefly and with evidence (paths, tool names, results).'),
     '',
-    'Auftrag:',
+    tx('Auftrag:', 'Task:'),
     input.auftrag,
   ].join('\n');
 }
@@ -112,7 +116,8 @@ export function erstelleLauf(cfg) {
         const submission = await gespraech.submit(
           {
             type: 'input',
-            content: task.input.auftrag,
+            // `vorab`: Treffer zum Auftrag, beim Anlegen gesucht (wissenvorab.js) und im Lauf gespeichert, damit ein Neustart dasselbe schickt.
+            content: task.input.vorab ? `${task.input.auftrag}\n\n${task.input.vorab}` : task.input.auftrag,
             requestId: `lauf:${task.id}`,
             entry: { kind: 'fyos.lauf.auftrag', data: { lauf: String(task.id), titel: task.input.titel } },
           },
@@ -275,6 +280,7 @@ export async function laufAnlegen(tx, Lauf, input) {
       bezug: input.bezug ?? null,
       elternId: input.elternId ?? null,
       risiko: input.risiko ?? 'medium',
+      vorab: input.vorab ? String(input.vorab).slice(0, 1200) : null,
     },
     { ownership: { kind: 'conversation' }, background: true },
   );

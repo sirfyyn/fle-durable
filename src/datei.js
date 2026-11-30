@@ -11,6 +11,8 @@
  *      offenen Deskriptor: nur reguläre Dateien (keine Geräte, FIFOs, Sockets, Ordner). Gelesen werden höchstens `max` Byte.
  * Der Inhalt wird als UTF-8 gelesen (ungültige Folgen werden ersetzt, ein mitten im Zeichen abgeschnittener Schluss entfällt)
  * und wie in der Verlaufsansicht geschwärzt (`schwaerzen.js`, zeilenweise).
+ *
+ * `dateiRohLesen` gibt dieselbe Datei als Bytes heraus (nur der lokale Einstieg benutzt es, um ein Bild zu zeigen).
  */
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
@@ -47,11 +49,10 @@ function vollstaendigeFolge(buf) {
 }
 
 /**
- * @param {{ wurzeln: string[], basis?: string|null, sperre?: string[], pfad: unknown, max?: unknown }} p
- * `basis`: der (schon geprüfte, aufgelöste) Ordner der Sitzung, oder null. Fehler: OrdnerFehler.
+ * Die Prüfung in drei Stufen (siehe Kopf der Datei) und das Öffnen. → { fh, echt, st }: der offene Deskriptor einer regulären
+ * Datei, ihr aufgelöster Pfad und ihr `fstat`. Wer das aufruft, schließt `fh`. Fehler: OrdnerFehler.
  */
-export async function dateiLesen({ wurzeln, basis = null, sperre = [], pfad, max }) {
-  const grenze = maxLesen(max);
+async function oeffnenGeprueft({ wurzeln, basis = null, sperre = [], pfad }) {
   const basen = basis ? [...wurzeln, basis] : [...wurzeln];
   const n = textlich(basen, pfad);
   if (pfadGesperrt(relativ(n, basen), sperre)) throw new OrdnerFehler(403, 'gesperrt', 'Diese Datei ist gesperrt (deutet auf Geheimnisse hin)');
@@ -90,17 +91,37 @@ export async function dateiLesen({ wurzeln, basis = null, sperre = [], pfad, max
   try {
     const st = await fh.stat();
     if (!st.isFile()) throw new OrdnerFehler(400, 'keine_datei', 'Das ist keine reguläre Datei');
+    return { fh, echt, st };
+  } catch (fehler) {
+    await fh.close().catch(() => {});
+    throw fehler;
+  }
+}
+
+/** Liest `anzahl` Byte ab dem Anfang (weniger, wenn die Datei kürzer ist). */
+async function anfangLesen(fh, anzahl) {
+  const buf = Buffer.alloc(anzahl);
+  let gelesen = 0;
+  while (gelesen < anzahl) {
+    const { bytesRead } = await fh.read(buf, gelesen, anzahl - gelesen, gelesen);
+    if (bytesRead === 0) break;
+    gelesen += bytesRead;
+  }
+  return buf.subarray(0, gelesen);
+}
+
+/**
+ * @param {{ wurzeln: string[], basis?: string|null, sperre?: string[], pfad: unknown, max?: unknown }} p
+ * `basis`: der (schon geprüfte, aufgelöste) Ordner der Sitzung, oder null. Fehler: OrdnerFehler.
+ */
+export async function dateiLesen({ wurzeln, basis = null, sperre = [], pfad, max }) {
+  const grenze = maxLesen(max);
+  const { fh, echt, st } = await oeffnenGeprueft({ wurzeln, basis, sperre, pfad });
+  try {
     const groesse = st.size;
     const abgeschnitten = groesse > grenze;
-    const lesen = Math.min(groesse, Math.max(grenze, ERKENNUNG));
-    const buf = Buffer.alloc(lesen);
-    let gelesen = 0;
-    while (gelesen < lesen) {
-      const { bytesRead } = await fh.read(buf, gelesen, lesen - gelesen, gelesen);
-      if (bytesRead === 0) break;
-      gelesen += bytesRead;
-    }
-    const daten = buf.subarray(0, gelesen);
+    const daten = await anfangLesen(fh, Math.min(groesse, Math.max(grenze, ERKENNUNG)));
+    const gelesen = daten.length;
     if (daten.subarray(0, ERKENNUNG).includes(0)) return { pfad: echt, groesse, binaer: true };
     let teil = daten.subarray(0, Math.min(gelesen, grenze));
     if (abgeschnitten) teil = vollstaendigeFolge(teil);
@@ -115,6 +136,21 @@ export async function dateiLesen({ wurzeln, basis = null, sperre = [], pfad, max
       geaendert: Math.round(st.mtimeMs),
       ...(geschwaerzt ? { geschwaerzt: true } : {}),
     };
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
+/**
+ * Eine Datei ganz als Bytes lesen (für die Ansicht eines Bildes), mit denselben Prüfungen wie `dateiLesen`.
+ * Ist sie größer als `maxBytes`: 413 `zu_gross`, gelesen wird dann nichts. → { pfad, groesse, daten, geaendert }
+ * @param {{ wurzeln: string[], basis?: string|null, sperre?: string[], pfad: unknown, maxBytes: number }} p
+ */
+export async function dateiRohLesen({ wurzeln, basis = null, sperre = [], pfad, maxBytes }) {
+  const { fh, echt, st } = await oeffnenGeprueft({ wurzeln, basis, sperre, pfad });
+  try {
+    if (st.size > maxBytes) throw new OrdnerFehler(413, 'zu_gross', `Die Datei ist zu groß (höchstens ${maxBytes} Byte)`);
+    return { pfad: echt, groesse: st.size, daten: await anfangLesen(fh, st.size), geaendert: Math.round(st.mtimeMs) };
   } finally {
     await fh.close().catch(() => {});
   }

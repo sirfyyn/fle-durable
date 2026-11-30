@@ -21,6 +21,8 @@ import {
   pruefeEingabe,
   tabelle,
   tokenAusNutzung,
+  cacheAusNutzung,
+  verbrauchText,
   vergleiche,
   zusammengesetzt,
 } from '../src/harness2.js';
@@ -304,4 +306,15 @@ test('Tabelle zeigt Kandidaten und Belege', () => {
 test('Token aus dem Nutzungsbuch', () => {
   assert.equal(tokenAusNutzung({ models: { a: { totalTokens: 10 }, b: { input: 3, output: 4 } }, tools: { t: { totalTokens: 99 } } }), 17);
   assert.equal(tokenAusNutzung(undefined), 0);
+});
+
+test('Cache-Lesungen zählen nicht gegen das Budget, stehen aber im Verbrauch (Nr. 1369)', () => {
+  // Kindgespräch 34102 der Nacht 28.11. [M]: 4 905 Eingabe, 5 348 Ausgabe, 125 412 aus dem Cache.
+  const nutzung = { models: { 'hausmodell/hausmodell': { input: 4905, output: 5348, cacheRead: 125412, cacheWrite: 0, totalTokens: 135665 } } };
+  assert.equal(tokenAusNutzung(nutzung), 10253);
+  assert.equal(cacheAusNutzung(nutzung), 125412);
+  assert.equal(tokenAusNutzung({ models: { a: { input: 1, output: 2, cacheWrite: 3, cacheRead: 1000 } } }), 6, 'Cache-Schreiben zählt');
+  assert.equal(cacheAusNutzung(undefined), 0);
+  assert.equal(verbrauchText({ zuege: 25, token: 128849, cache: 1887392 }), '25 Züge, 128849 Token (+ 1887392 aus dem Cache, nicht gezählt)');
+  assert.equal(verbrauchText({ zuege: 2, token: 10 }), '2 Züge, 10 Token', 'alte Prüfpunkte ohne cache');
 });

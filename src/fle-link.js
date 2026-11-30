@@ -61,7 +61,7 @@ export const healthView = (h, { cfg, waiting = 0, paused = false, sources = [], 
 export const approvalsView = (approvals) =>
   (approvals ?? []).filter((a) => a.status === 'offen').map((a) => ({ id: a.id, status: 'open', action: a.aktion, context: a.kontext, command: a.befehl ?? null }));
 
-export async function routeFleLink({ req, res, path, method, runner, readJson, json, stream, error, modellTor = null }) {
+export async function routeFleLink({ req, res, path, method, runner, readJson, json, stream, error, modellTor = null, ingress = null }) {
   if (path.startsWith('/api/approvals/') && method === 'POST') {
     const body = await readJson(req);
     const entscheidung = body.decision === 'granted' ? 'erteilt' : 'abgelehnt';
@@ -76,8 +76,17 @@ export async function routeFleLink({ req, res, path, method, runner, readJson, j
     const body = await readJson(req);
     const text = String(body.text ?? '').trim();
     if (!text) throw error(400, 'text fehlt');
-    // Ohne Modell bekäme die Nachricht drei Fehlversuche und wäre verbraucht: lieber gleich sagen, dass keines antwortet.
-    if (modellTor && !(await modellTor.offen())) throw error(503, 'Das Modell antwortet nicht; die Nachricht wurde nicht angenommen');
+    // Ohne Modell bekäme die Nachricht drei Fehlversuche und wäre verbraucht. Mit laufendem Eingang wird sie gehalten (dauerhaft in
+    // der Warteschlange, ausgeliefert, sobald das Modell antwortet, wortgetreu im Hauptgespräch); sonst bleibt es bei der Absage.
+    if (modellTor && !(await modellTor.offen())) {
+      if (ingress?.aktiv === true && typeof ingress.einreihen === 'function') {
+        const anfrage = String(body.requestId ?? '').trim() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        await ingress.einreihen({ id: `gehalten:${rootId}:${anfrage}`, text, quelle: 'fle-link', von: 'fle-link', klasse: 'max', gespraech: rootId, wortlaut: true });
+        json(res, 202, { ok: true, held: true, note: 'The model does not answer right now; the message is saved and will be sent as soon as it answers again' });
+        return;
+      }
+      throw error(503, 'Das Modell antwortet nicht; die Nachricht wurde nicht angenommen');
+    }
     const sent = await runner.sende(rootId, text, { art: 'folgen', requestId: body.requestId, klasse: 'max' });
     json(res, 200, { ok: true, ...sent });
     return;

@@ -86,11 +86,12 @@ export FLE_DURABLE_CONFIG=$PWD/config.json
 node src/main.js
 ```
 
-It listens on `http://127.0.0.1:8740`. Talk to it over the [API](#api), or open its page with a one-time code:
+It listens on `http://127.0.0.1:18438` and works in the folder you started it in. Talk to it over the [API](#api), or
+open its page with a one-time code:
 
 ```bash
-curl -s -X POST -H "Authorization: Bearer $FLE_DURABLE_TOKEN" http://127.0.0.1:8740/api/session/code
-# then open http://127.0.0.1:8740/?code=<code>
+curl -s -X POST -H "Authorization: Bearer $FLE_DURABLE_TOKEN" -H "X-FYOS-Agent: 1" http://127.0.0.1:18438/api/sitzung/code
+# then open http://127.0.0.1:18438/?code=<code>
 ```
 
 ## How it works
@@ -105,8 +106,8 @@ curl -s -X POST -H "Authorization: Bearer $FLE_DURABLE_TOKEN" http://127.0.0.1:8
 - **Approvals only where it matters.** Deleting your home folder, `git reset --hard`, formatting a disk and the like are
   stopped until you approve exactly that command (`request_approval`). Everything else the agent simply does.
 - **Waits for the model.** While the model server does not answer (FLE Link without a loaded model, a server that is
-  down), events stay in the queue and go on when it answers again; a chat message is refused with a clear error instead
-  of being used up. `"modellWarten": false` in the config's `pi_durable` section turns that off.
+  down), events and your own messages stay in the queue and go on when it answers again; a message is acknowledged
+  with `"held": true`. `"modellWarten": false` in the config's `pi_durable` section turns that off.
 - **Survives restarts.** Conversations, the queue, the agenda and approvals live in one SQLite file. Open turns resume
   from their last checkpoint.
 
@@ -126,11 +127,7 @@ A source of your own, for example every text file dropped into a folder becomes 
 { "ports": { "sources": ["builtin", { "use": "./examples/folder-source.js", "folder": "~/inbox" }] } }
 ```
 
-```bash
-node src/main.js check-source ./examples/folder-source.js   # checks it against the contract
-```
-
-Every port is filled by `builtin`, `off`, a registered name or your module; all of them pass the same contract check.
+A relative path in `use` counts from the folder of the config file. Every port is filled by `builtin`, `off`, a registered name or your module; all of them pass the same contract check.
 
 ## API
 
@@ -143,14 +140,14 @@ Every call needs `Authorization: Bearer <token>` (or the page's cookie after a o
 | `GET /api/conversation` · `GET /api/stream` | the conversation, and its events as server-sent events |
 | `POST /api/abort` | stop the running turn |
 | `GET` · `POST /api/agenda` · `DELETE /api/agenda/<id>` · `POST /api/agenda/<id>/pause` | the agenda |
-| `POST /api/events` `{text, id?, from?, ref?}` | webhook into the queue |
-| `GET /api/queue` · `POST /api/queue/pause` | what waits (`entries`), whether the model answers (`model`); pause and resume |
+| `POST /api/events` `{text, id?, von?, bezug?}` | webhook into the queue; `von` is who sends it, `bezug` what it refers to (the queue shows them as `from` and `ref`) |
+| `GET /api/queue` | what waits (`entries`), whether the model answers (`model`) |
 | `GET /api/approvals` · `POST /api/approvals/<id>` `{decision: granted\|refused, note?}` | approvals |
-| `POST /api/session/code` | a one-time sign-in code for the page |
+| `POST /api/sitzung/code` with the header `X-FYOS-Agent: 1` | a one-time sign-in code for the page |
 
 ```bash
-curl -X POST http://127.0.0.1:8740/api/events -H "Authorization: Bearer $FLE_DURABLE_TOKEN" \
-  -H 'Content-Type: application/json' -d '{"id":"ci-42","from":"ci","text":"Build 42 failed on main"}'
+curl -X POST http://127.0.0.1:18438/api/events -H "Authorization: Bearer $FLE_DURABLE_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"id":"ci-42","von":"ci","text":"Build 42 failed on main"}'
 ```
 
 ## Configuration
@@ -160,12 +157,12 @@ The environment, optionally a JSON file (`FLE_DURABLE_CONFIG` or `--config`):
 | Variable | Default | |
 |---|---|---|
 | `FLE_DURABLE_TOKEN` | – | API token, at least 32 characters (required) |
-| `FLE_DURABLE_MODEL_URL` | `http://127.0.0.1:8080/v1` | OpenAI-compatible server |
+| `FLE_DURABLE_MODEL_URL` | `http://127.0.0.1:18421/v1` | OpenAI-compatible server; set it to yours |
 | `FLE_DURABLE_MODEL` | `local` | model id |
 | `FLE_DURABLE_MODEL_KEY` | – | API key of the model server, if it wants one |
-| `FLE_DURABLE_HOME` | `~/.fle-durable` | SQLite file and work folder |
-| `FLE_DURABLE_WORKSPACE` | `<home>/work` | the agent's working folder |
-| `FLE_DURABLE_HOST` / `FLE_DURABLE_PORT` | `127.0.0.1` / `8740` | loopback only unless `"allowNetwork": true` |
+| `FLE_DURABLE_HOME` | – | folder for the SQLite file (`durable.sqlite`) and the browser profile; without it both live in `~/.fyos/runner` |
+| `FLE_DURABLE_WORKSPACE` | the folder it is started in | the agent's working folder |
+| `FLE_DURABLE_HOST` / `FLE_DURABLE_PORT` | `127.0.0.1` / `18438` | loopback only |
 | `FLE_DURABLE_EVENTS` | on | `0`: only your messages, no agenda, webhooks or other sources |
 | `FLE_DURABLE_BROWSER` | on | `0`: no browser tool |
 | `FLE_DURABLE_DESKTOP`, `…_URL`, `…_TOKEN`, `…_TARGET` | off | computer use through a desktop service; FLE Link sets these and keeps the service locked until you allow it |

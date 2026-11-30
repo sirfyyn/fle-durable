@@ -18,14 +18,14 @@ import { erstelleNachtTor, nachtKonfig } from './nachtwerkstatt.js';
 import { spracheErweiterung } from './sprache-agent.js';
 import { hubLesen } from './wachen-zustand.js';
 
-export function baueRegistry(cfg, { hub, browser, desktop, cwdFuer, spielmodus, zugKontext, gedaechtnis, knoten, nachtJetzt, spracheHaken, extraTools = [], harness = null } = {}) {
+export function baueRegistry(cfg, { hub, browser, desktop, cwdFuer, spielmodus, zugKontext, gedaechtnis, knoten, nachtJetzt, spracheHaken, extraTools = [], harness = null, staende = null } = {}) {
   const registry = createRegistry();
   const Lauf = erstelleLauf(cfg);
   // Das Nachttor gilt für alle Aufgaben, die `nachtgate` setzen (Nachtwerkstatt und ihr Harness2-Pilot).
   const tor = erstelleNachtTor({ hub, spielmodus, nk: nachtKonfig(cfg), jetzt: nachtJetzt, hubLesen });
   const Harness2Pilot = erstelleHarness2Pilot(cfg, { spielmodus, gate: tor });
   const Nachtwerkstatt = erstelleNachtwerkstatt(cfg, { spielmodus, tor, knoten, harness2Task: Harness2Pilot, jetzt: nachtJetzt });
-  const extension = fyosExtension({ cfg, hub, Lauf, laufAnlegen, Harness2Pilot, Nachtwerkstatt, browser, desktop, cwdFuer, spielmodus, zugKontext, gedaechtnis, extraTools, harness });
+  const extension = fyosExtension({ cfg, hub, Lauf, laufAnlegen, Harness2Pilot, Nachtwerkstatt, browser, desktop, cwdFuer, spielmodus, zugKontext, gedaechtnis, extraTools, harness, staende });
   registry.install(CodingTools);
   registry.install(extension);
   // Nur mit eingeschaltetem Sprach-Agenten: sonst bleibt alles wie vorher (keine Auswahl in den Einstellungen nötig).

@@ -9,6 +9,9 @@
 
 export const STUFEN = ['lesen', 'schreiben_klein', 'schreiben'];
 
+/** Sorten aus dem Teambestand, die die Schleife kennt (Regeln in `arbeit-quellen.js`, `TEAM_SORTEN`). */
+export const TEAM_SORTEN_NAMEN = ['doku_veraltet'];
+
 /** Vorgaben von `pi_durable.arbeitsschleife`. */
 export const ARBEIT_VORGABE = Object.freeze({
   an: true,
@@ -32,6 +35,15 @@ export const ARBEIT_VORGABE = Object.freeze({
   schreiben_klein_je_vorhaben: 2, // höchstens so viele Schreibzüge je freigegebenem Vorhaben (Prüfsumme)
   schreiben_klein_freigabe_max_tage: 30, // eine ältere Freigabe trägt nicht mehr
   schreiben_klein_zerstoerend_mit_freigabe: true, // ein ausdrücklich freigegebenes (auch zerstörendes) Vorhaben darf laufen; false = nie
+  // Auslöser (Besitzer Nr. 1275/1276, 25.11.2026; src/arbeit-quellen.js):
+  faellig_ab_eigenem_zug: true, // denken.liegt {alle: true}: fällig ab dem eigenen letzten Zug, nicht nach 24 h Stillstand
+  ohne_fortschritt_max_h: 24, // Züge ohne Statuswechsel verdoppeln den Mindestabstand je Vorgang, höchstens so lange
+  team_besitzer: 'team-ai', // Teambestand, aus dem Funde mit harter Prüfung kommen
+  team_sorten: ['doku_veraltet'], // eingeschaltete Sorten (TEAM_SORTEN); [] = aus
+  leerlauf_an: true, // Leerlauf-Liste: Lesezug über einen fremden offenen Vorgang, wenn sonst nichts dran ist
+  leerlauf_max_je_tag: 16,
+  leerlauf_abstand_min: 15,
+  leerlauf_wieder_tage: 7, // derselbe Vorgang frühestens wieder nach so vielen Tagen
 });
 
 const istObjekt = (w) => !!w && typeof w === 'object' && !Array.isArray(w);
@@ -71,5 +83,13 @@ export function arbeitKonfig(roh) {
     schreiben_klein_je_vorhaben: Math.trunc(zahl(r.schreiben_klein_je_vorhaben, v.schreiben_klein_je_vorhaben, 1, 100)),
     schreiben_klein_freigabe_max_tage: zahl(r.schreiben_klein_freigabe_max_tage, v.schreiben_klein_freigabe_max_tage, 0.01, 3650),
     schreiben_klein_zerstoerend_mit_freigabe: wahr(r.schreiben_klein_zerstoerend_mit_freigabe, v.schreiben_klein_zerstoerend_mit_freigabe),
+    faellig_ab_eigenem_zug: wahr(r.faellig_ab_eigenem_zug, v.faellig_ab_eigenem_zug),
+    ohne_fortschritt_max_h: zahl(r.ohne_fortschritt_max_h, v.ohne_fortschritt_max_h, 0, 720),
+    team_besitzer: typeof r.team_besitzer === 'string' && r.team_besitzer.trim() ? r.team_besitzer.trim().toLowerCase() : v.team_besitzer,
+    team_sorten: Array.isArray(r.team_sorten) ? r.team_sorten.map((s) => String(s).trim()).filter((s) => TEAM_SORTEN_NAMEN.includes(s)) : [...v.team_sorten],
+    leerlauf_an: wahr(r.leerlauf_an, v.leerlauf_an),
+    leerlauf_max_je_tag: Math.trunc(zahl(r.leerlauf_max_je_tag, v.leerlauf_max_je_tag, 0, 1000)),
+    leerlauf_abstand_min: zahl(r.leerlauf_abstand_min, v.leerlauf_abstand_min, 0, 10_080),
+    leerlauf_wieder_tage: zahl(r.leerlauf_wieder_tage, v.leerlauf_wieder_tage, 0, 365),
   };
 }

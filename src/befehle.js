@@ -124,6 +124,20 @@ function ordnerAusUmgebung(name) {
     .filter(Boolean);
 }
 
+/**
+ * Wo Skills liegen, in dieser Reihenfolge (der erste Fund eines Namens gilt): im Arbeitsordner `.agents/skills`,
+ * `skills/agenten` und `.claude/skills`, dann `befehle.skillordner` der Konfiguration und `FYOS_SKILL_DIRS`.
+ * Eine Quelle für die Slash-Befehle (`/skill:name`) und für das Verzeichnis, das der Agent selbst liest (src/skills.js).
+ */
+export function skillOrdner(cfg, cwd) {
+  const eigene = Array.isArray(cfg?.befehle?.skillordner) ? cfg.befehle.skillordner : [];
+  return [
+    ...(cwd ? [join(cwd, '.agents', 'skills'), join(cwd, 'skills', 'agenten'), join(cwd, '.claude', 'skills')] : []),
+    ...eigene.map((p) => resolve(String(p))),
+    ...ordnerAusUmgebung('FYOS_SKILL_DIRS'),
+  ];
+}
+
 /** Skills eines Ordners: `<ordner>/<name>/SKILL.md`. */
 export function skillsLesen(ordner) {
   const out = [];
@@ -255,12 +269,7 @@ export class Befehle {
   }
 
   #skillOrdner(cwd) {
-    const eigene = Array.isArray(this.cfg.befehle?.skillordner) ? this.cfg.befehle.skillordner : [];
-    return [
-      ...(cwd ? [join(cwd, '.agents', 'skills'), join(cwd, 'skills', 'agenten')] : []),
-      ...eigene.map((p) => resolve(String(p))),
-      ...ordnerAusUmgebung('FYOS_SKILL_DIRS'),
-    ];
+    return skillOrdner(this.cfg, cwd);
   }
 
   #vorlagenOrdner(cwd) {
@@ -499,13 +508,8 @@ export class Befehle {
   }
 
   async #verdichten(c) {
-    if (c.root) {
-      return {
-        ok: false,
-        abgelehnt: true,
-        text: 'Im Hauptgespräch verdichtet der Runner selbst (Schwelle, Hintergrund). Von Hand verdichtet man ein anderes Gespräch.',
-      };
-    }
+    // Im Hauptgespräch nur mit `--ja` (allgemeine Sperre in #ausfuehren, Besitzer 26.11.2026: „Ja, mit --ja“, Nr. 1291);
+    // sonst verdichtet dort die Schwelle im Hintergrund.
     const task = await this.runner.verdichten(c.id, c.rest || undefined);
     return { text: `Verdichtung gestartet (Aufgabe ${task}). Der Verlauf bleibt nutzbar, die Zusammenfassung wird an der nächsten Grenze eingefügt.` };
   }

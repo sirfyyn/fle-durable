@@ -13,6 +13,7 @@
  */
 import {
   AgentDoc,
+  CompactionTask,
   GenerationTask,
   Harness,
   LiveDoc,
@@ -56,7 +57,9 @@ export const WERKZEUG_AUFRUF = ToolTask;
 /** Ablauf „Modellerzeugung“ als Ziel eines Hakens (pi-durable: `GenerationTask`). */
 export const ERZEUGUNG = GenerationTask;
 /** Die Abläufe, an die ein Haken passt. */
-export const HAKEN_ZIEL = { werkzeugAufruf: WERKZEUG_AUFRUF, erzeugung: ERZEUGUNG };
+/** Ablauf „Verdichtung“ als Ziel eines Hakens (pi-durable: `CompactionTask`; Haken `beforeCompact`). */
+export const VERDICHTUNG = CompactionTask;
+export const HAKEN_ZIEL = { werkzeugAufruf: WERKZEUG_AUFRUF, erzeugung: ERZEUGUNG, verdichtung: VERDICHTUNG };
 /** Eine dauerhafte Aufgabe definieren (Läufe, Piloten, Nachtwerkstatt; pi-durable: `defineTask`). */
 export const aufgabe = defineTask;
 /** Ein Gespräch in einer Transaktion neu einstellen (Modell, Arbeitsordner, Erweiterungen; pi-durable: `configure`). */
@@ -65,6 +68,17 @@ export const konfigurieren = configure;
 export const registerErzeugen = createRegistry;
 /** Lesen, Schreiben, Bearbeiten und Bash (pi-durable: `CodingTools`). */
 export const STANDARD_WERKZEUGE = CodingTools;
+
+/**
+ * Ein Bildverarbeiter (pi-durable: `createNodePhotonImages`, Photon in einem Arbeiter-Thread, der nach 30 s Ruhe endet):
+ * `prepare(bytes, typ, { maxWidth, maxHeight, maxBytes })` richtet ein Bild auf, verkleinert es und kodiert es so, dass ein
+ * Modell es nehmen kann; `undefined`, wenn es sich nicht lesen lässt. Für Bilder, die der Mensch anhängt (src/anhaenge.js).
+ * Das Paket wird erst beim ersten Gebrauch geladen: ein Runner, der keine Bilder annimmt, lädt es nie.
+ */
+export async function bildVerarbeiterErzeugen() {
+  const { createNodePhotonImages } = await import('@earendil-works/pi-durable/images/node');
+  return createNodePhotonImages();
+}
 
 // --- Speicher ---
 

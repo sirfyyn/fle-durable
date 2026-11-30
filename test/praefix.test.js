@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { convertMessages } from '@earendil-works/pi-ai/api/openai-completions';
-import { praefixHuelle, praefixStabil } from '../src/praefix.js';
+import { denkBudgetAusKonfig, mitDenkBudget, praefixHuelle, praefixStabil } from '../src/praefix.js';
+import { markiere } from '../src/aufrufer.js';
 
 const MODELL = { id: 'katy', api: 'openai-completions', provider: 'hausmodell', reasoning: false, input: ['text'] };
 const COMPAT = { supportsMidConvoSystemMessages: false, supportsDeveloperRole: false, requiresAssistantAfterToolResult: false };
@@ -78,4 +79,24 @@ test('praefixHuelle reicht den festen Kontext an stream und streamSimple weiter'
   h.stream(MODELL, { messages: [kopf, nutzer, patch] });
   h.streamSimple(MODELL, { messages: [kopf, nutzer, patch] });
   for (const c of gesehen) assert.equal(c.messages.filter((m) => m.role === 'system' && m.sections).length, 1);
+});
+
+test('Denkbudget: nur das Sprachgespräch bekommt thinking_budget_tokens 0, und nur mit sprache.agent.denken false (Nr. 1356)', async () => {
+  const optionen = [];
+  const h = praefixHuelle(
+    { stream: (_m, _c, o) => optionen.push(o), streamSimple: (_m, _c, o) => optionen.push(o) },
+    { denkBudget: denkBudgetAusKonfig({ sprache: { agent: { denken: false } } }) },
+  );
+  const sprache = { messages: markiere([kopf, nutzer], 'sprache') };
+  const haupt = { messages: [kopf, nutzer] };
+  h.streamSimple(MODELL, sprache, { onPayload: (k) => ({ ...k, vorher: true }) });
+  h.streamSimple(MODELL, haupt, {});
+  const [o1, o2] = optionen;
+  assert.equal(o1.headers['X-FYOS-Aufrufer'], 'sprache');
+  assert.deepEqual(await o1.onPayload({ messages: [] }, MODELL), { messages: [], vorher: true, thinking_budget_tokens: 0 });
+  assert.equal(o2.onPayload, undefined, 'das Hauptgespräch bleibt unberührt');
+  // Vorgabe (denken nicht false): auch das Sprachgespräch bleibt unberührt
+  assert.equal(denkBudgetAusKonfig({})('sprache'), null);
+  assert.equal(denkBudgetAusKonfig({ sprache: { agent: { denken: true } } })('sprache'), null);
+  assert.equal(mitDenkBudget({ a: 1 }, null).a, 1);
 });

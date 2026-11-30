@@ -16,13 +16,14 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, join } from 'node:path';
 import { Schema as Type, aufgabe as defineTask, werkzeug as defineTool } from './lauf/index.js';
 import { LaufListe, NachtDoc } from './documents.js';
-import { RAHMEN_EDITOR, pruefeEingabe, tabelle } from './harness2.js';
+import { RAHMEN_EDITOR, pruefeEingabe, skillGesperrt, tabelle } from './harness2.js';
 import {
   SCHMIEDEN,
   dreamingAuftraege,
   dreamingDateien,
   liesLektionen,
   liesSpuren,
+  liesEpisoden,
   liesTagesspur,
   knotenBuendel,
   auswertenKnoten,
@@ -30,6 +31,9 @@ import {
   morgenbericht,
   nachtDatum,
   nachtKonfig,
+  nachtStatus,
+  uebersprungenText,
+  verfallend,
   nodesmithAuftrag,
   nodesmithDateien,
   offeneVorschlaege,
@@ -79,6 +83,7 @@ export function erstelleNachtwerkstatt(cfg, { spielmodus, tor, knoten, harness2T
         material: {
           nacht: i.nacht,
           spur: liesTagesspur(i.aufzeichnung, i.nacht),
+          episoden: liesEpisoden(i.episoden, i.nacht),
           spuren: liesSpuren(i.spuren, jetzt()),
           lektionen: liesLektionen(i.lektionen),
         },
@@ -97,7 +102,7 @@ export function erstelleNachtwerkstatt(cfg, { spielmodus, tor, knoten, harness2T
       return {
         kandidaten,
         offen: episode || kandidaten.length > 0,
-        zusammenfassung: `Episode ${episode ? 'geschrieben' : 'fehlt'}, ${kandidaten.length} Kandidaten (alle nur Kandidat, ${kandidaten.filter((k) => !k.beleg).length} ohne Beleg). Tagesspur ${cp.material?.spur?.vorhanden ? 'gelesen' : 'nicht gefunden'}.`,
+        zusammenfassung: `Episode ${episode ? 'geschrieben' : 'fehlt'}, ${kandidaten.length} Kandidaten (alle nur Kandidat, ${kandidaten.filter((k) => !k.beleg).length} ohne Beleg). Tagesspur ${cp.material?.spur?.vorhanden ? 'gelesen' : 'nicht gefunden'}, ${(cp.material?.episoden ?? []).length} Episoden.`,
       };
     },
     dateien: dreamingDateien,
@@ -116,7 +121,8 @@ export function erstelleNachtwerkstatt(cfg, { spielmodus, tor, knoten, harness2T
       if (!knoten) {
         eintrag = { erreichbar: false, grund: 'kein Knotenzugang im Runner' };
       } else {
-        const r = await knoten.befehl(id, knotenBuendel(id), { timeoutMs: i.timeout_s * 1000 });
+        const art = knoten.liste?.().find((k) => k.id === id)?.art;
+        const r = await knoten.befehl(id, knotenBuendel(id, art), { timeoutMs: i.timeout_s * 1000 });
         const a = auswertenKnoten(r);
         eintrag = { erreichbar: a.erreichbar, grund: a.grund, text: a.erreichbar ? materialText(a.abschnitte) : '', rohtext: a.erreichbar ? String(r.stdout).slice(0, 20000) : '' };
       }
@@ -179,21 +185,34 @@ export function erstelleNachtwerkstatt(cfg, { spielmodus, tor, knoten, harness2T
       const offen = offeneVorschlaege(doc).filter((v) => v.schmiede === 'skillsmith').map((v) => v.skill);
       const ordner = i.aufgabenOrdner;
       const kandidaten = [];
+      // Warum ein Skill nicht in Frage kam (28.11.2026: drei Aufgabendateien lagen seit 11.11. da, aber die Skills wurden unter dem
+      // Programmordner gesucht; der Bericht sagte nur „keine Skills mit Beispielaufgaben“).
+      const ausgeschlossen = [];
       if (ordner && existsSync(ordner)) {
         for (const datei of readdirSync(ordner).filter((n) => n.endsWith('.json')).sort()) {
+          const name = datei.replace(/\.json$/, '');
+          // Leitplanken und Wächter sind nie Gegenstand (pruefeEingabe würde sonst die ganze Schmiede scheitern lassen).
+          if (skillGesperrt(name)) {
+            ausgeschlossen.push(`${name}: Leitplanke, nicht editierbar`);
+            continue;
+          }
           try {
             const j = JSON.parse(readFileSync(join(ordner, datei), 'utf8'));
-            const name = datei.replace(/\.json$/, '');
             const skillDatei = join(i.repo, 'skills', 'agenten', name, 'SKILL.md');
-            if (Array.isArray(j.aufgaben) && existsSync(skillDatei)) kandidaten.push({ name, gewicht: j.gewicht ?? 1, daten: j, skillDatei });
+            if (!Array.isArray(j.aufgaben)) ausgeschlossen.push(`${name}: keine aufgaben`);
+            else if (!existsSync(skillDatei)) ausgeschlossen.push(`${name}: ${skillDatei} fehlt`);
+            else kandidaten.push({ name, gewicht: j.gewicht ?? 1, daten: j, skillDatei });
           } catch {
-            /* eine kaputte Aufgabendatei schließt nur diesen Skill aus */
+            ausgeschlossen.push(`${name}: Aufgabendatei nicht lesbar`);
           }
         }
       }
       const lektionen = liesLektionen(i.lektionen);
       const wahl = waehleSkill({ kandidaten, verlauf: doc?.skillsmith ?? {}, lektionen, offen, jetzt: jetzt() });
-      if (!wahl) return { fertig: true, material: { keiner: kandidaten.length ? 'alle Kandidaten haben einen offenen Vorschlag' : 'keine Skills mit Beispielaufgaben (skillsmith_aufgaben_ordner)' } };
+      if (!wahl) {
+        const warum = kandidaten.length ? 'alle Kandidaten haben einen offenen Vorschlag' : `keine Skills mit Beispielaufgaben (skillsmith_aufgaben_ordner ${ordner ?? 'nicht gesetzt'})`;
+        return { fertig: true, material: { keiner: ausgeschlossen.length ? `${warum}; ausgeschlossen: ${ausgeschlossen.join('; ')}` : warum } };
+      }
       const k = kandidaten.find((x) => x.name === wahl.name);
       const lektion = typeof k.daten.lektion === 'string' ? k.daten.lektion : '';
       const pilotInput = {
@@ -424,7 +443,7 @@ export function erstelleNachtwerkstatt(cfg, { spielmodus, tor, knoten, harness2T
       budget: nk[name].budget,
       quelle: 'nachtwerkstatt',
     };
-    if (name === 'dreaming') return { ...basis, aufzeichnung: nk.aufzeichnung, spuren: nk.spuren, lektionen: nk.lektionen };
+    if (name === 'dreaming') return { ...basis, aufzeichnung: nk.aufzeichnung, episoden: nk.episoden, spuren: nk.spuren, lektionen: nk.lektionen };
     if (name === 'skillsmith') return { ...basis, aufgabenOrdner: nk.skillsmithAufgaben, repo: nk.repo, lektionen: nk.lektionen, n: nk.skillsmith.n, k: nk.skillsmith.k };
     return { ...basis, knotenIds: i.knotenIds, timeout_s: nk.nodesmith.timeout_s };
   }
@@ -491,8 +510,10 @@ export function erstelleNachtwerkstatt(cfg, { spielmodus, tor, knoten, harness2T
           await runtime.commit(async (tx) => {
             await listeAktualisieren(tx, task.id, (e) => {
               e.phase = 'abschluss';
-              e.status = 'abgeschlossen';
+              e.status = 'uebersprungen';
               e.ergebnis = 'nicht-gestartet';
+              e.antwort = 'Nicht gestartet: außerhalb des Ruhefensters.';
+              e.beendet = Date.now();
             });
             return { status: 'terminal', outcome: { status: 'completed', result: { status: 'nicht-gestartet', grund: 'ausserhalb-ruhefenster', nacht: i.nacht } } };
           }, context);
@@ -500,10 +521,16 @@ export function erstelleNachtwerkstatt(cfg, { spielmodus, tor, knoten, harness2T
         }
         mkdirSync(join(i.basis, i.nacht), { recursive: true });
         await runtime.commit(async (tx, current) => {
+          // Alte offene Vorschläge verfallen, bevor eine Schmiede den Deckel zählt (Nr. 1303).
+          const doc = await tx.doc(NachtDoc);
+          const verfallen = verfallend(doc, i.nacht, nk.verfall).map((v) => v.id);
+          for (const id of verfallen) {
+            Object.assign(doc.vorschlaege[id], { status: 'verfallen', geschlossen: Date.now(), grund: `nach ${nk.verfall} Nächten ohne Entscheidung` });
+          }
           await listeAktualisieren(tx, task.id, (e) => {
             e.phase = 'dreaming';
           });
-          return { status: 'running', checkpoint: { ...current.state.checkpoint, phase: 'dreaming' } };
+          return { status: 'running', checkpoint: { ...current.state.checkpoint, phase: 'dreaming', verfallen } };
         }, context);
       },
       dreaming: schmiedePhase('dreaming'),
@@ -514,19 +541,27 @@ export function erstelleNachtwerkstatt(cfg, { spielmodus, tor, knoten, harness2T
         const cp = task.state.checkpoint;
         const doc = await runtime.snapshot(NachtDoc, context);
         // Offen zählt auch, was diese Nacht neu dazukommt (die Kinder haben es schon eingetragen).
-        const text = morgenbericht({ nacht: i.nacht, ergebnisse: cp.ergebnisse, offen: offeneVorschlaege(doc).length, deckel: nk.deckel });
+        const text = morgenbericht({
+          nacht: i.nacht,
+          ergebnisse: cp.ergebnisse,
+          offen: offeneVorschlaege(doc).length,
+          deckel: nk.deckel,
+          verfallen: cp.verfallen ?? [],
+          verfall: nk.verfall,
+        });
         const pfad = join(i.basis, i.nacht, 'MORGENBERICHT.md');
         mkdirSync(dirname(pfad), { recursive: true });
         writeFileSync(pfad, text, 'utf8');
         writeFileSync(join(i.basis, 'LETZTER-BERICHT.md'), text, 'utf8');
-        const stati = Object.values(cp.ergebnisse).map((e) => e?.status);
-        const status = stati.every((s) => ['abgeschlossen','kein-gewinn','kein-kandidat','uebersprungen'].includes(s)) ? 'abgeschlossen' : 'teilweise';
+        const status = nachtStatus(cp.ergebnisse);
         const result = { status, nacht: i.nacht, bericht: pfad, schmieden: cp.ergebnisse };
         await runtime.commit(async (tx) => {
           await listeAktualisieren(tx, task.id, (e) => {
             e.phase = 'abschluss';
-            e.status = 'abgeschlossen';
+            // „fertig · 0 s“ hieß 29 Nächte lang: nichts getan (Deckel voll). Jetzt sagt die Liste es (Nr. 1303).
+            e.status = status === 'uebersprungen' ? 'uebersprungen' : 'abgeschlossen';
             e.ergebnis = status;
+            if (status === 'uebersprungen') e.antwort = uebersprungenText(cp.ergebnisse);
             e.beendet = Date.now();
           });
           const d = await tx.doc(NachtDoc);

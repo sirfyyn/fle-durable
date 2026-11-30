@@ -374,7 +374,7 @@ test('Standardeinträge und an/aus nach der Konfiguration', () => {
   assert.equal(standard.an, true);
   assert.deepEqual(
     standard.zustand().eintraege.map((e) => e.id),
-    ['morgen', 'abend', 'liegt', 'nacht', 'nachtwerkstatt'],
+    ['morgen', 'abend', 'liegt', 'rundgang', 'nacht', 'nachtwerkstatt'],
   );
   assert.equal(standard.zustand().eintraege[2].wann, 'stündlich :15');
   assert.equal(new Taktgeber({ cfg: { takt: { an: false } }, ...dummy }).an, false);

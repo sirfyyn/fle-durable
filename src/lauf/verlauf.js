@@ -49,6 +49,22 @@ export function aktivesFensterImHandler(runtime, gespraechId, context) {
   return runtime.context(gespraechId, context);
 }
 
+/**
+ * Der neueste Eintrag, auf den `passt` zutrifft, oder `undefined`. Liest in kleinen Seiten von hinten und hört beim ersten
+ * Treffer auf: für Haken, die bei jedem Werkzeugaufruf nur den Beginn des laufenden Zugs suchen (src/staende.js).
+ */
+export async function neuesterEintragWo(conv, passt, { max = 400, seite = 40 } = {}) {
+  let cursor;
+  let gelesen = 0;
+  do {
+    const s = await conv.entries({ order: 'descending' }, Math.min(seite, max - gelesen), cursor, KONTEXT);
+    for (const e of s.items) if (passt(e)) return e;
+    gelesen += s.items.length;
+    cursor = s.next;
+  } while (cursor !== undefined && gelesen < max);
+  return undefined;
+}
+
 /** Die Kennung des neuesten Eintrags (zum Abzweigen), oder `undefined` bei leerem Gespräch. */
 export async function letzterEintragId(conv) {
   return (await neuesteEintraege(conv, 1))[0]?.id;

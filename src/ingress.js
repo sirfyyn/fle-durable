@@ -12,7 +12,7 @@
  *  - Die Strom-ID ist die `requestId`; ein Neustart erzeugt keine doppelte Ausführung.
  */
 import { KONTEXT, gespraechOeffnen, zugStarten } from './lauf/index.js';
-import { Laufzeit, Register, Wartend } from './documents.js';
+import { LaufListe, Laufzeit, Register, Wartend } from './documents.js';
 import { darfFreigabeEntscheiden } from './stimme.js';
 import { eventClass, isOwnerClass } from './ports/contracts.js';
 
@@ -21,6 +21,9 @@ const WARTEND_MAX = 500;
 
 /** Der Text, den das Modell für einen Eingang bekommt (Kopf, Text, Weltblock). Auch der Schatten-Rekorder fragt damit dasselbe. */
 export function eingabeInhalt(e, zusatz) {
+  // Eine gehaltene Nachricht des Menschen (`wortlaut`: angenommen, als das Modell nicht antwortete) kommt so an, wie er sie
+  // geschrieben hat: ohne Eingangskopf und ohne Weltblock, als hätte er sie eben getippt.
+  if (e.wortlaut === true) return e.text;
   const kopf = [
     `Eingang von ${e.quelle}${e.von !== e.quelle ? ` (${e.von})` : ''}${e.bezug ? ` · Bezug ${e.bezug}` : ''}.`,
     isOwnerClass(e.klasse)
@@ -164,8 +167,11 @@ export class Ingress {
    * danach durch dieselben Regeln wie ein Hub-Eingang: Spielmodus, Tor, Besitzer zuerst. Die `id` ist
    * die Strom-ID und macht das Einreihen idempotent (z. B. `takt:morgen:2026-10-25`).
    * Gibt `true` zurück, wenn neu eingereiht wurde, `false` bei einer bekannten ID.
+   *
+   * `gespraech`: das Gespräch, für das das Ereignis bestimmt ist (Fertigmeldung eines Hintergrundjobs: wer ihn gestartet hat).
+   * Nur der lokale Einstieg stellt danach zu (`#eigenesZiel`); sonst geht jedes Ereignis wie bisher ans Hauptgespräch.
    */
-  async einreihen({ id, text, quelle = 'baustein', von, bezug = null, klasse = 'hintergrund', arbeitsbereich = null, schwere = null }) {
+  async einreihen({ id, text, quelle = 'baustein', von, bezug = null, klasse = 'hintergrund', arbeitsbereich = null, schwere = null, gespraech = null, wortlaut = false }) {
     const stromId = String(id ?? '').trim();
     const inhalt = String(text ?? '').trim();
     if (!stromId || !inhalt) throw new Error('einreihen: id und text sind Pflicht');
@@ -182,6 +188,8 @@ export class Ingress {
         klasse: eventClass(klasse),
         arbeitsbereich,
         schwere,
+        ...(gespraech !== null && gespraech !== undefined && gespraech !== '' ? { gespraech } : {}),
+        ...(wortlaut ? { wortlaut: true } : {}),
         angenommen: Date.now(),
       });
       neu = true;
@@ -400,14 +408,15 @@ export class Ingress {
       }, CTX);
       return;
     }
-    const zusatz = await this.promptZusatz?.(e);
+    const zusatz = e.wortlaut === true ? null : await this.promptZusatz?.(e);
     // Zugbeginn melden: Klasse und Bezug für Hintergrundjobs, ITSM-Bezug, Aufzeichnung. Ein Fehler hält den Zug nicht auf.
     try {
       await this.beiZug?.(e, zusatz);
     } catch (fehler) {
       this.onFehler(fehler);
     }
-    const conversationId = await this.#ziel();
+    const eigenes = await this.#eigenesZiel(e);
+    const conversationId = eigenes ?? (await this.#ziel());
     if (!conversationId) throw new Error('Kein Zielgespräch für den Eingang; Hauptgespräch fehlt');
     const conv = await gespraechOeffnen(this.harness, conversationId);
     if (!conv) throw new Error(`Zielgespräch ${conversationId} fehlt`);
@@ -415,10 +424,14 @@ export class Ingress {
     // Bahnen: Besitzer' Klasse bekommt das Besitzer-Modell, Hintergrund das Standardmodell.
     // Ohne erreichbares Modell (KEIN_PROVIDER) bleibt der Eintrag liegen und der Ausgeber meldet es klar und wartet;
     // jeder andere Fehler der Bahnwahl hält den Zug wie bisher nicht auf.
-    await this.runner.bahnEinstellen(conversationId, e.klasse).catch((f) => {
-      if (f?.code === 'KEIN_PROVIDER') throw f;
-      this.onFehler(f);
-    });
+    // Ein Ereignis für ein bestimmtes Gespräch lässt dessen Modell, wie es ist: es setzt die Arbeit dieses Gesprächs fort,
+    // und ein Wechsel der Bahn kostete dort nur den Prompt-Cache.
+    if (eigenes === null) {
+      await this.runner.bahnEinstellen(conversationId, e.klasse).catch((f) => {
+        if (f?.code === 'KEIN_PROVIDER') throw f;
+        this.onFehler(f);
+      });
+    }
 
     await zugStarten(conv, {
       // Wie im RPC-Runner steht der Weltblock hinter dem Text.
@@ -447,6 +460,25 @@ export class Ingress {
       const wartend = await tx.doc(Wartend);
       wartend.eintraege = wartend.eintraege.filter((x) => x.stromId !== e.stromId);
     }, CTX);
+  }
+
+  /**
+   * Das Gespräch, das ein Ereignis selbst nennt (`gespraech`), wenn es das noch gibt; sonst null (dann gilt `#ziel`).
+   * Nur im lokalen Einstieg: dort arbeitet der Mensch in mehreren Gesprächen, und die Fertigmeldung eines Hintergrundjobs
+   * gehört in das Gespräch, das ihn gestartet hat. Hat ein Unteragent den Job gestartet, geht sie an dessen Auftraggeber:
+   * das Kindgespräch ist nach seinem Ergebnis fertig und soll nicht von selbst weiterarbeiten.
+   */
+  async #eigenesZiel(e) {
+    if (this.cfg.pi_durable.lokal !== true || e.gespraech === null || e.gespraech === undefined) return null;
+    let ziel = e.gespraech;
+    const liste = await this.harness.snapshot(LaufListe, CTX).catch(() => null);
+    const kind = Object.values(liste?.eintraege ?? {}).find((l) => l.kindId !== null && l.kindId !== undefined && String(l.kindId) === String(ziel));
+    if (kind) {
+      if (kind.eltern === null || kind.eltern === undefined) return null;
+      ziel = kind.eltern;
+    }
+    const conv = await gespraechOeffnen(this.harness, ziel).catch(() => null);
+    return conv ? ziel : null;
   }
 
   async #ziel() {

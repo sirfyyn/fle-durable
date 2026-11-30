@@ -45,3 +45,24 @@ test('Hook afterTool: ersetzt den Text, lässt Unverändertes (undefined) in Ruh
   assert.deepEqual(r.details, { x: 1 });
   assert.deepEqual(r.structuredOutput, { s: 'secret=[geschwärzt]' });
 });
+
+test('Hook afterTool: ein geschwärztes read-Ergebnis trägt den Hinweis, nichts zurückzuschreiben (Mangel F13)', async () => {
+  const [h] = redaktionHooks();
+  const { afterTool } = h.handlers;
+  // Gewöhnlicher Quelltext: eine Zuweisung an eine Variable namens token und ein Commit-Hash.
+  const datei = "const token = text(env.FYOS_RUNNER_TOKEN);\nconst commit = 'd54f03bcf0a1b2c3d4e5f60718293a4b5c6d7e8f';\nconst frei = 1;\n";
+  const gelesen = await afterTool({ name: 'read', arguments: { path: 'a.js' } }, { output: [{ type: 'text', text: datei }], diagnostics: [{ severity: 'info', message: 'vorher' }] });
+  assert.ok(gelesen.output[0].text.includes('const token = [geschwärzt]'));
+  assert.ok(gelesen.output[0].text.includes('const frei = 1;'));
+  assert.equal(gelesen.diagnostics.length, 2);
+  assert.equal(gelesen.diagnostics[0].message, 'vorher');
+  assert.equal(gelesen.diagnostics[1].code, 'redaktion:gelesen');
+  assert.equal(gelesen.diagnostics[1].severity, 'warn');
+  assert.match(gelesen.diagnostics[1].message, /2 Stelle\(n\)/);
+  assert.match(gelesen.diagnostics[1].message, /nicht mit write zurück/);
+  // Andere Werkzeuge bekommen den Hinweis nicht (ihre Ausgabe wird geschwärzt wie bisher), eine unveränderte Datei auch nicht.
+  const bash = await afterTool({ name: 'bash', arguments: { command: 'cat a.js' } }, { output: [{ type: 'text', text: datei }] });
+  assert.ok(bash.output[0].text.includes('[geschwärzt]'));
+  assert.equal(bash.diagnostics, undefined);
+  assert.equal(await afterTool({ name: 'read', arguments: { path: 'b.js' } }, { output: [{ type: 'text', text: 'const frei = 1;\n' }] }), undefined);
+});

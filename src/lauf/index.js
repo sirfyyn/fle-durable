@@ -16,9 +16,9 @@
  *
  * Schnittstelle (Gruppen wie in docs/current/RUNNER-NAHT-INVENTUR.md):
  *   Gespräch öffnen/fortsetzen   speicherOeffnen, oeffneLauf, fortsetzen, schliessen, gespraechOeffnen, gespraechAnlegen
- *   Zug                          zugStarten, eintragSchreiben, abbrechen, leeren, abzweigen, umstellen, agentVon
+ *   Zug                          zugStarten, eintragSchreiben, abbrechen, zugBeenden, ruheAbwarten, leeren, abzweigen, umstellen, agentVon, ausKontextNehmen
  *   Ereignisstrom                ereignisse, EREIGNIS, ereignisArt, piName
- *   Verlauf/Ansicht              sichtbarerVerlauf, neuesteEintraege, aktivesFenster, letzterEintragId, verlaufVon, ansichtVon
+ *   Verlauf/Ansicht              sichtbarerVerlauf, neuesteEintraege, neuesterEintragWo, aktivesFenster, letzterEintragId, verlaufVon, ansichtVon
  *   Verdichten                   verdichten, aufgabeAbwarten
  *   Modelle/Provider/Streaming   Schema, openaiStrom, modelleErzeugen, providerErzeugen, systemAenderungText
  *   Werkzeuge/Erweiterungen      werkzeug, erweiterung, abschnitt, haken, HAKEN_ZIEL, registerErzeugen, STANDARD_WERKZEUGE, werkzeugeRegistrieren
@@ -39,8 +39,10 @@ export {
   NUTZUNG,
   STANDARD_WERKZEUGE,
   WERKZEUG_AUFRUF,
+  VERDICHTUNG,
   abschnitt,
   aufgabe,
+  bildVerarbeiterErzeugen,
   dokument,
   erweiterung,
   haken,
@@ -55,19 +57,22 @@ export { Schema, modelleErzeugen, openaiStrom, providerErzeugen, systemAenderung
 
 export { EREIGNIS, ereignisArt, ereignisse, piName } from './ereignisse.js';
 
-export { aktivesFenster, aktivesFensterImHandler, ansichtVon, letzterEintragId, neuesteEintraege, sichtbarerVerlauf, verlaufVon } from './verlauf.js';
+export { aktivesFenster, aktivesFensterImHandler, ansichtVon, letzterEintragId, neuesteEintraege, neuesterEintragWo, sichtbarerVerlauf, verlaufVon } from './verlauf.js';
 
 export {
   abbrechen,
   abzweigen,
   agentVon,
   aufgabeAbwarten,
+  ausKontextNehmen,
   eintragSchreiben,
   gespraechAnlegen,
   gespraechOeffnen,
   leeren,
+  ruheAbwarten,
   umstellen,
   verdichten,
+  zugBeenden,
   zugStarten,
 } from './gespraech.js';
 

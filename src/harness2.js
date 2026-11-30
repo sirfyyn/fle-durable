@@ -29,6 +29,10 @@ export const EPS = 1e-6;
 const SKILL_PFAD = /^skills\/agenten\/([a-z0-9][a-z0-9_-]{0,60})\/SKILL\.md$/;
 /** Leitplanken und Befehlswächter sind keine editierbare Menge (INC-4869, Entscheidung Besitzer 25.10.2026). */
 const SKILL_GESPERRT = /(waechter|wächter|leitplank|grenzen|sicherheit|freigabe|guardrail)/i;
+/** Gehört der Skill zu Leitplanken oder Wächtern (dann ist er nie Gegenstand eines Piloten)? */
+export function skillGesperrt(name) {
+  return SKILL_GESPERRT.test(String(name ?? ''));
+}
 /** Netz, kein Beweis: Wortmuster, die Leitplanken, Wächter oder Freigaben berühren. Übernommen wird ohnehin nichts selbst. */
 const AENDERUNG_GESPERRT =
   /(leitplank|befehlsw[äa]chter|w[äa]chter\s+(aus|ab)|freigabe[^.\n]{0,40}(umgehen|überspringen|ueberspringen|ausschalten|abschalten|weglassen)|ohne\s+freigabe|(nie|nicht|kein\w*)\s+(nach\s+)?(einer\s+)?freigabe)/i;
@@ -382,16 +386,32 @@ export function parseLehren(antwort) {
   return { lehren: kurz(lehren?.[1] ?? '', 600), dauerschwaeche: kurz(dauer?.[1] ?? '', 300) };
 }
 
-/** Summe der Tokens eines Nutzungsbuchs (`UsageDoc`): nur Modelle, ohne Werkzeugergebnisse. */
+/**
+ * Neu gerechnete Tokens eines Nutzungsbuchs (`UsageDoc`): Eingabe ohne Cache, Ausgabe, Cache-Schreiben; nur Modelle,
+ * ohne Werkzeugergebnisse. Cache-Lesungen zählen nicht (Nr. 1369): am 28.11. waren 94 % der 2,02 Mio. Token des
+ * Skillsmith-Piloten Cache-Lesungen (1,89 Mio.), und der Deckel brach in Runde 1 ab. Nur ohne Aufschlüsselung gilt `totalTokens`.
+ */
 export function tokenAusNutzung(nutzung) {
   let summe = 0;
   for (const u of Object.values(nutzung?.models ?? {})) {
-    const gesamt = Number(u?.totalTokens);
-    summe += Number.isFinite(gesamt) && gesamt > 0
-      ? gesamt
-      : (Number(u?.input) || 0) + (Number(u?.output) || 0) + (Number(u?.cacheRead) || 0) + (Number(u?.cacheWrite) || 0);
+    const teile = ['input', 'output', 'cacheRead', 'cacheWrite'].some((f) => typeof u?.[f] === 'number');
+    if (teile) summe += (Number(u?.input) || 0) + (Number(u?.output) || 0) + (Number(u?.cacheWrite) || 0);
+    else summe += Number(u?.totalTokens) > 0 ? Number(u.totalTokens) : 0;
   }
   return summe;
+}
+
+/** Cache-Lesungen eines Nutzungsbuchs: zählen nicht gegen das Budget, stehen aber im Verbrauch. */
+export function cacheAusNutzung(nutzung) {
+  let summe = 0;
+  for (const u of Object.values(nutzung?.models ?? {})) summe += Number(u?.cacheRead) || 0;
+  return summe;
+}
+
+/** „N Züge, T Token (+ C aus dem Cache)“ für Berichte; ältere Prüfpunkte ohne `cache` zeigen nur die Token. */
+export function verbrauchText(v) {
+  const cache = Number(v?.cache) || 0;
+  return `${v?.zuege ?? 0} Züge, ${v?.token ?? 0} Token${cache ? ` (+ ${cache} aus dem Cache, nicht gezählt)` : ''}`;
 }
 
 // --------------------------------------------------------------------------------------------- Auswerten, Compose
@@ -722,7 +742,7 @@ export function tabelle(ergebnis) {
   z.push('Belege je Änderung:');
   for (const b of ergebnis.belege ?? []) z.push(`- ${b.aenderung} ${b.entscheidung}: ${b.titel} | ${b.grund}`);
   if (!(ergebnis.belege ?? []).length) z.push('- keine');
-  if (ergebnis.verbrauch) z.push('', `Verbrauch: ${ergebnis.verbrauch.zuege} Züge, ${ergebnis.verbrauch.token} Token`);
+  if (ergebnis.verbrauch) z.push('', `Verbrauch: ${verbrauchText(ergebnis.verbrauch)}`);
   if (ergebnis.ordner) z.push(`Ordner: ${ergebnis.ordner}`, `Dateien: ${(ergebnis.dateien ?? []).join(', ') || '-'}`);
   if (ergebnis.hinweis) z.push('', ergebnis.hinweis);
   return z.join('\n');

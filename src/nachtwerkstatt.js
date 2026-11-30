@@ -9,19 +9,31 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { wandZeit } from './takt.js';
 import { kurzText } from './zug.js';
+import { verbrauchText } from './harness2.js';
 
 export const SCHMIEDEN = ['dreaming', 'skillsmith', 'nodesmith'];
 export const DECKEL_VORGABE = 3;
+/**
+ * Nach so vielen Nächten ohne Entscheidung verfällt ein offener Vorschlag (Status `verfallen`) und gibt dem Deckel Platz.
+ * Besitzer 27.11.2026 (Nr. 1303): drei geprüfte, nie geschlossene Vorschläge hielten den Deckel vom 28.10. an 29 Nächte lang voll.
+ */
+export const VERFALL_VORGABE = 7;
 export const SECO_HINWEIS = 'Übernahme ins Wissen erst nach 3 Abrufen aus 3 Fragen (SECO-Regel); bis dahin nur Kandidat.';
 
 const MIN = 60_000;
 const TAG = 24 * 60 * MIN;
 
-/** Konfiguration `cfg.nachtwerkstatt` mit Vorgaben. Budgets: harte Obergrenzen je Schmiede (Züge, Token). */
-export function nachtKonfig(cfg = {}) {
+/**
+ * Konfiguration `cfg.nachtwerkstatt` mit Vorgaben. Budgets: harte Obergrenzen je Schmiede (Züge, Token). Token sind die
+ * neu gerechneten (Eingabe ohne Cache, Ausgabe); Cache-Lesungen zählen seit Nr. 1369 nicht (harness2.js `tokenAusNutzung`).
+ * [M] 28.11.: Skillsmith ~5 200 neue Token je Zug; ein ganzer Pilot (n 3, k 1, 5 Aufgaben, 2 Kandidaten) sind 47 Züge.
+ */
+export function nachtKonfig(cfg = {}, env = process.env) {
   const n = cfg.nachtwerkstatt && typeof cfg.nachtwerkstatt === 'object' ? cfg.nachtwerkstatt : {};
   const speicher = cfg.pi_durable?.storage;
   const basis = speicher ? dirname(speicher) : process.cwd();
+  // Episoden des Gedächtnisses (persona/gedaechtnis.js: FYOS_GEDAECHTNIS_DIR vor pi_durable.gedaechtnis.ordner); ohne beides keine.
+  const gedaechtnis = env?.FYOS_GEDAECHTNIS_DIR || cfg.pi_durable?.gedaechtnis?.ordner || null;
   const zahl = (w, v) => (Number.isFinite(Number(w)) && Number(w) > 0 ? Math.trunc(Number(w)) : v);
   const budget = (b, zuege, token) => ({ zuege: zahl(b?.zuege, zuege), token: zahl(b?.token, token) });
   return {
@@ -30,9 +42,11 @@ export function nachtKonfig(cfg = {}) {
     von: zahl(n.von, 22),
     bis: zahl(n.bis, 7),
     deckel: zahl(n.deckel, DECKEL_VORGABE),
+    verfall: zahl(n.verfall_naechte, VERFALL_VORGABE),
     ausgabe: n.ausgabe ? String(n.ausgabe) : join(basis, 'nachtwerkstatt'),
     repo: n.repo ? String(n.repo) : (cfg.arbeitsbereiche?.standard?.pfad ?? process.cwd()),
     aufzeichnung: n.aufzeichnung_ordner ? String(n.aufzeichnung_ordner) : (cfg.aufzeichnung?.ordner ?? join(basis, 'aufzeichnung')),
+    episoden: n.episoden_ordner ? String(n.episoden_ordner) : gedaechtnis ? join(String(gedaechtnis), 'episoden') : null,
     spuren: n.spuren_ordner ? String(n.spuren_ordner) : null,
     lektionen: n.lektionen_ordner ? String(n.lektionen_ordner) : null,
     skillsmithAufgaben: n.skillsmith_aufgaben_ordner ? String(n.skillsmith_aufgaben_ordner) : null,
@@ -94,6 +108,31 @@ export function offeneVorschlaege(doc) {
   return Object.values(doc?.vorschlaege ?? {}).filter((v) => v.status === 'offen');
 }
 
+/** Ganze Tage zwischen zwei Nächten `JJJJ-MM-TT` (b − a); unlesbar → 0. */
+export function naechteZwischen(a, b) {
+  const tag = (s) => (/^\d{4}-\d{2}-\d{2}$/.test(String(s)) ? Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) : NaN);
+  const d = (tag(b) - tag(a)) / TAG;
+  return Number.isFinite(d) ? Math.round(d) : 0;
+}
+
+/** Offene Vorschläge, die in der Nacht `nacht` mindestens `naechte` Nächte alt sind: sie verfallen vor dem Deckel. */
+export function verfallend(doc, nacht, naechte = VERFALL_VORGABE) {
+  return offeneVorschlaege(doc).filter((v) => naechteZwischen(v.nacht, nacht) >= naechte);
+}
+
+/** Läuft keine Schmiede wirklich (alle übersprungen), heißt die Nacht `uebersprungen`; der Grund steht in der Liste der Läufe. */
+export function nachtStatus(ergebnisse) {
+  const stati = Object.values(ergebnisse ?? {}).map((e) => e?.status);
+  if (stati.length && stati.every((s) => s === 'uebersprungen')) return 'uebersprungen';
+  return stati.every((s) => ['abgeschlossen', 'kein-gewinn', 'kein-kandidat', 'uebersprungen'].includes(s)) ? 'abgeschlossen' : 'teilweise';
+}
+
+/** Ein Satz für die Liste der Läufe, wenn die Nacht übersprungen wurde: die Gründe, ohne Wiederholung. */
+export function uebersprungenText(ergebnisse) {
+  const gruende = [...new Set(Object.values(ergebnisse ?? {}).map((e) => e?.grund).filter(Boolean))];
+  return `Alle Schmieden übersprungen${gruende.length ? `: ${gruende.join('; ')}` : ''}.`;
+}
+
 // -------------------------------------------------------------------------------------------- Knoten, lesend
 
 /**
@@ -109,21 +148,33 @@ export function nurLesend(befehl) {
   const ohneUmleitung = s.replace(/\d?>&\d/g, '').replace(/\d?>\s*\/dev\/null/g, '');
   if (/>/.test(ohneUmleitung)) return false;
   if (/`/.test(s) || /\$\(\s*(rm|mv|sudo)/.test(s)) return false;
-  // `last -x reboot` liest nur die Neustart-Liste; das Wort „reboot“ ist hier kein Befehl.
-  return !SCHREIBEND.test(s.replace(/\blast\s+-x\s+reboot\b/g, 'last'));
+  // `last -x reboot` (Linux) und `last reboot` (macOS) lesen nur die Neustart-Liste; das Wort „reboot“ ist hier kein Befehl.
+  return !SCHREIBEND.test(s.replace(/\blast\s+(-x\s+)?reboot\b/g, 'last'));
 }
 
 export const BEFEHLE_GEMEINSAM = [
   ['dienste-fehlgeschlagen', 'systemctl --failed --no-legend --plain 2>&1 | head -n 20'],
   ['journal-fehler-24h', 'out=$(journalctl -p err --since "24 hours ago" --no-pager -q 2>&1); if echo "$out" | grep -qE "insufficient permissions|No journal files"; then echo "journal: nicht lesbar (kein Root) - erwartet, kein Fehler"; else echo "$out" | tail -n 60; fi'],
   ['platz', 'df -h -x tmpfs -x devtmpfs -x overlay 2>&1 | head -n 25'],
-  ['laufzeit', 'uptime'],
+  // nproc --all: unter taskset (Hauptserver 24–31) zählte nproc nur die 8 erlaubten Kerne.
+  ['laufzeit', 'uptime; echo "kerne: $(nproc --all 2>/dev/null || getconf _NPROCESSORS_ONLN)"'],
+  // Seit 28.11. (Nr. 1308): ohne Prozessliste blieb Titans Dauerlast 15 ohne Ursache (14 Launcher-Fenster).
+  [
+    'prozesse',
+    'if ps -eo pid --sort=-pcpu >/dev/null 2>&1; then ps -eo pid,user,etime,pcpu,rss,comm --sort=-pcpu | head -n 12; else ps -Ao pid,user,etime,pcpu,rss,comm -r | head -n 12; fi',
+  ],
   ['neustarts', 'if command -v last >/dev/null; then last -x reboot 2>&1 | head -n 5; else echo "neustarts: last (util-linux) fehlt - Neustarthistorie nicht verfügbar, erwartet"; fi'],
-  ['temperaturen', 'sensors 2>&1 | head -n 40'],
+  // Ohne lm-sensors (Jetson, pi4, vps) die Kernel-Zonen; Zonen ohne Wert (Jetson cv0–cv2) fallen weg (Nr. 1369).
+  [
+    'temperaturen',
+    'if command -v sensors >/dev/null; then sensors 2>&1 | head -n 40; elif ls /sys/class/thermal/thermal_zone*/temp >/dev/null 2>&1; then for z in /sys/class/thermal/thermal_zone*; do t=$(cat $z/temp 2>/dev/null) && echo "$(cat $z/type 2>/dev/null): $((t / 1000)) °C"; done | head -n 40; else echo "temperaturen: weder sensors noch /sys/class/thermal - nicht verfügbar, erwartet"; fi',
+  ],
   ['smart', 'if ! command -v smartctl >/dev/null; then echo "smart: smartctl fehlt - erwartet, kein Fehler"; else out=$(smartctl -H /dev/sda 2>&1); if echo "$out" | grep -qE "Permission denied|Unable to open|failed"; then echo "smart: nicht lesbar (kein Root) - erwartet, kein Fehler"; else echo "$out" | head -n 6; fi; fi'],
+  // Ohne kubeconfig (pi4) fällt kubectl auf localhost:8080 zurück; das ist kein Knotenproblem (Nr. 1308).
+  // Mit kubeconfig bleibt eine abgewiesene Verbindung ein Befund.
   [
     'k3s-pods',
-    'if ! command -v kubectl >/dev/null; then echo "k3s: kein kubectl - erwartet"; else out=$(kubectl get pods -A --field-selector spec.nodeName=$(hostname) --no-headers 2>&1 | grep -v -e " Running " -e " Completed "); if [ -z "$out" ]; then echo "k3s: keine Problem-Pods (alles Running/Completed)"; else echo "$out" | head -n 30; fi; fi',
+    'if ! command -v kubectl >/dev/null; then echo "k3s: kein kubectl - erwartet"; else out=$(kubectl get pods -A --request-timeout=20s --field-selector spec.nodeName=$(hostname) --no-headers 2>&1 | grep -v -e " Running " -e " Completed "); if echo "$out" | grep -qE "connection to the server .* was refused|no configuration has been provided" && [ -z "$KUBECONFIG" ] && [ ! -r "$HOME/.kube/config" ] && [ ! -r /etc/rancher/k3s/k3s.yaml ]; then echo "k3s: kein Zugang zum Cluster von hier (kein kubeconfig) - erwartet, kein Fehler"; elif [ -z "$out" ]; then echo "k3s: keine Problem-Pods (alles Running/Completed)"; else echo "$out" | head -n 30; fi; fi',
   ],
 ];
 
@@ -133,7 +184,30 @@ export const BEFEHLE_HAUPTSERVER = [
   ['hausmodell', 'systemctl is-active hausmodell.service fle.service 2>&1'],
 ];
 
-export function befehleFuer(id) {
+/**
+ * macOS (Knoten-Art `mac`, Besitzer' MacBook mit 8 GB): ohne systemctl, journalctl, sensors; df und last ohne -x. Seit 28.11.2026
+ * eigene Bausteine; vorher hätte der Mac nur „command not found“ geliefert. Laufzeit und Prozesse sind die gemeinsamen
+ * (macOS-Zweig in `prozesse`). launchd-Jobs nur mit positivem Exit-Code (-9 setzt das System beim Speicherdruck, kein Fehler).
+ * Seit Nr. 1369 mit Worten statt nackter Spalten: am 28.11. las Nodesmith die PID 81470 von `com.apple.Siri.agent` als
+ * Fehlerzahl und den Swap (`vm.swapusage` total 4096M) als RAM. Ein laufender Job mit früherem Exit-Code steht getrennt.
+ */
+export const BEFEHLE_MAC = [
+  [
+    'dienste-fehlgeschlagen',
+    'launchctl list 2>&1 | grep -E "^[^[:space:]]+[[:space:]]+[1-9][0-9]*[[:space:]]" | while read pid code label; do if [ "$pid" = "-" ]; then echo "beendet mit Exit-Code $code: $label"; else echo "läuft wieder (PID $pid, keine Fehlerzahl), früherer Exit-Code $code: $label"; fi; done | head -n 20',
+  ],
+  ['platz', 'df -h / /System/Volumes/Data 2>&1 | head -n 10'],
+  ...BEFEHLE_GEMEINSAM.filter(([name]) => name === 'laufzeit' || name === 'prozesse'),
+  [
+    'speicher',
+    'echo "RAM gesamt: $(( $(sysctl -n hw.memsize) / 1073741824 )) GB"; memory_pressure 2>&1 | tail -n 1; echo "Swap (Auslagerungsdatei auf der SSD, nicht RAM): $(sysctl -n vm.swapusage 2>&1)"',
+  ],
+  ['neustarts', 'last reboot 2>&1 | head -n 5'],
+  ['waerme', 'pmset -g therm 2>&1 | head -n 8'],
+];
+
+export function befehleFuer(id, art) {
+  if (art === 'mac') return BEFEHLE_MAC;
   return id === 'hauptserver' ? [...BEFEHLE_GEMEINSAM, ...BEFEHLE_HAUPTSERVER] : BEFEHLE_GEMEINSAM;
 }
 
@@ -141,8 +215,8 @@ export function befehleFuer(id) {
  * Ein einziger ssh-Aufruf je Knoten (ein Netzflackern kostet so nur einen Versuch). Hauptserver: Kerne 24–31, nice 19
  * (Skill hauptserver). Im Befehl steht kein einfaches Anführungszeichen, es wird in genau eines gefasst.
  */
-export function knotenBuendel(id) {
-  const teile = befehleFuer(id).map(([name, cmd]) => `echo "### ${name}"; ${cmd};`);
+export function knotenBuendel(id, art) {
+  const teile = befehleFuer(id, art).map(([name, cmd]) => `echo "### ${name}"; ${cmd};`);
   const vorsatz = id === 'hauptserver' ? 'nice -n 19 taskset -c 24-31' : 'nice -n 19';
   return `${vorsatz} sh -c '${teile.join(' ')}'`;
 }
@@ -206,6 +280,33 @@ export function parseKandidaten(antwort) {
   return aus;
 }
 
+const belegNorm = (t) =>
+  String(t ?? '')
+    .toLowerCase()
+    .replace(/\\(["'`])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/**
+ * Die Zitate eines Nodesmith-Belegs: Stücke in `…`, „…“, “…” oder "…"; ohne Anführung der ganze Beleg.
+ * Seit 28.11. (Nr. 1308): vorher zählten Belege in Backticks oder aus zwei Zitaten als unbelegt, obwohl sie
+ * wörtlich in den Fakten standen (Nacht 2026-11-27: 7 von 8 „unbelegt“ zu Unrecht).
+ */
+export function belegStuecke(beleg) {
+  const s = String(beleg ?? '');
+  const stuecke = [...s.matchAll(/`([^`]+)`|„([^“”"]+)[“”"]|“([^”"]+)[”"]|"([^"]+)"/g)]
+    .map((m) => (m[1] ?? m[2] ?? m[3] ?? m[4]).trim())
+    .filter(Boolean);
+  return stuecke.length ? stuecke : [s.trim()];
+}
+
+/** Belegt heißt: es gibt ein Zitat ab 12 Zeichen, und jedes Zitat ab 12 Zeichen steht wörtlich im Material. */
+export function belegImMaterial(beleg, material) {
+  const mat = belegNorm(material);
+  const lang = belegStuecke(beleg).filter((x) => x.length >= 12);
+  return lang.length > 0 && lang.every((x) => mat.includes(belegNorm(x)));
+}
+
 /** Nodesmith: Abschnitte PROBLEME, STECKBRIEF, PRUEFSKRIPTE. Ein Beleg gilt nur, wenn er im Material steht. */
 export function parseNodesmith(antwort, material) {
   const s = String(antwort ?? '');
@@ -213,8 +314,6 @@ export function parseNodesmith(antwort, material) {
     const m = new RegExp(`^##\\s*${name}\\s*$([\\s\\S]*?)(?=^##\\s*[A-ZÄÖÜ]{4,}\\s*$|(?![\\s\\S]))`, 'm').exec(s);
     return m ? m[1].trim() : '';
   };
-  const norm = (t) => String(t).toLowerCase().replace(/\s+/g, ' ');
-  const mat = norm(material);
   const probleme = [];
   for (const zeile of abschnitt('PROBLEME').split(/\r?\n/)) {
     const t = zeile.replace(/^\s*[-*]\s*/, '').split(' | ').map((x) => x.trim());
@@ -224,7 +323,7 @@ export function parseNodesmith(antwort, material) {
       titel: kurzText(t[0], 100),
       schwere: ['hoch', 'mittel', 'niedrig'].includes(t[1].toLowerCase()) ? t[1].toLowerCase() : 'mittel',
       beleg: kurzText(beleg, 240),
-      belegt: beleg.length >= 12 && mat.includes(norm(beleg)),
+      belegt: belegImMaterial(t[2], material),
       hypothese: kurzText(t[3], 300),
       max: /\bMAX:\s*ja\b/i.test(zeile),
     });
@@ -267,11 +366,47 @@ export function liesTagesspur(ordner, datum) {
     const art = String(e.art ?? '?');
     zaehlung[art] = (zaehlung[art] ?? 0) + 1;
     if (['eingang', 'zug', 'entscheidung', 'bericht', 'unterbrechung'].includes(art)) {
-      const teile = ['quelle', 'klasse', 'bezug', 'text', 'urteil'].map((k) => (e[k] !== undefined ? `${k}=${kurzText(JSON.stringify(e[k]), 90)}` : null)).filter(Boolean);
+      // Seit dem Port schreibt reflexe.js den Eingang als `{ereignis: {quelle, klasse, bezug, text, …}, live}`; bis 28.11.2026
+      // las Dreaming nur die oberste Ebene und sah 45 Eingänge ohne Inhalt (Nr. 1308 ff.). Das alte flache Format bleibt lesbar.
+      const q = e.ereignis && typeof e.ereignis === 'object' ? { ...e.ereignis, ...e } : e;
+      const teile = ['quelle', 'klasse', 'bezug', 'text', 'urteil'].map((k) => (q[k] !== undefined ? `${k}=${kurzText(JSON.stringify(q[k]), 90)}` : null)).filter(Boolean);
       proben.push(kurzText(`${art} ${teile.join(' ')}`, 200));
     }
   }
   return { datei, vorhanden: true, zaehlung, proben: proben.slice(-60) };
+}
+
+/**
+ * Dreaming: die Episoden des Tages aus dem Gedächtnis (`<episoden>/<tag>/*.json`, geschrieben vom Tagesprotokoll, der Vorgangs-
+ * Erinnerung und der Verdichtung; schon geschwärzt). Gespräche zuerst, dann Verdichtungen, dann Vorgänge, je neueste zuerst;
+ * je Episode höchstens 500 Zeichen, zusammen höchstens `grenze`. Die Tagesspur allein trägt nur Anlässe, nicht, was getan wurde.
+ */
+export function liesEpisoden(ordner, tag, grenze = 12_000) {
+  const d = ordner && tag ? join(ordner, tag) : null;
+  if (!d || !existsSync(d)) return [];
+  const rang = (name) => (/^verdichtung-/.test(name) ? 1 : /^(INC|PRB|CHG|VOR)-/.test(name) ? 2 : 0);
+  const liste = [];
+  for (const name of readdirSync(d)) {
+    if (!name.endsWith('.json')) continue;
+    let e;
+    try {
+      e = JSON.parse(readFileSync(join(d, name), 'utf8'));
+    } catch {
+      continue;
+    }
+    const text = String(e?.text ?? '').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    liste.push({ id: String(e.id ?? name.replace(/\.json$/, '')), rang: rang(name), zeit: String(e.aktualisiert ?? ''), text: kurzText(text, 500) });
+  }
+  liste.sort((a, b) => a.rang - b.rang || b.zeit.localeCompare(a.zeit));
+  const aus = [];
+  let summe = 0;
+  for (const x of liste) {
+    if (summe + x.text.length > grenze) break;
+    summe += x.text.length;
+    aus.push({ id: x.id, text: x.text });
+  }
+  return aus;
 }
 
 /** Auszüge der Entwürfe des Spuren-Auswerters (scripts/persona/lernen), höchstens fünf aus den letzten 36 Stunden. */
@@ -297,9 +432,11 @@ export function liesLektionen(ordner) {
 
 export function dreamingAuftraege(material) {
   const kopf = [
-    `Nacht ${material.nacht}. Material (Tagesspur des Runners, Spuren-Auswerter, Lektionen). Nichts davon ist geprüft.`,
+    `Nacht ${material.nacht}. Material (Tagesspur des Runners, Episoden des Gedächtnisses, Spuren-Auswerter, Lektionen). Nichts davon ist geprüft.`,
     `Tagesspur ${material.spur.vorhanden ? 'vorhanden' : 'FEHLT'}; Zählung: ${JSON.stringify(material.spur.zaehlung)}`,
     ...material.spur.proben.map((p) => `- ${p}`),
+    `Episoden des Tages (Gedächtnis, was getan wurde): ${(material.episoden ?? []).length}`,
+    ...(material.episoden ?? []).map((e) => `Episode ${e.id}: ${e.text}`),
     ...material.spuren.map((s) => `Spur ${s.datei}: ${kurzText(s.auszug, 500)}`),
     ...material.lektionen.map((l) => `Lektion ${l.id}`),
   ].join('\n');
@@ -418,8 +555,9 @@ export function skillsmithDateien(input, cp) {
   return { 'SKILLSMITH.md': md };
 }
 
-export function morgenbericht({ nacht, ergebnisse, offen, deckel }) {
+export function morgenbericht({ nacht, ergebnisse, offen, deckel, verfallen = [], verfall = VERFALL_VORGABE }) {
   const z = [`# Morgenbericht der Nachtwerkstatt, Nacht ${nacht}`, '', `Offene Vorschläge: ${offen} von höchstens ${deckel}. Alles hier ist Vorschlag; nichts wurde übernommen oder angelegt.`, ''];
+  if (verfallen.length) z.push(`Verfallen nach ${verfall} Nächten ohne Entscheidung: ${verfallen.join(', ')}.`, '');
   for (const name of SCHMIEDEN) {
     const e = ergebnisse[name];
     z.push(`## ${name}`, '');
@@ -429,7 +567,7 @@ export function morgenbericht({ nacht, ergebnisse, offen, deckel }) {
     }
     z.push(`Status: ${e.status}${e.grund ? ` (${e.grund})` : ''}`);
     if (e.zusammenfassung) z.push(e.zusammenfassung);
-    if (e.verbrauch) z.push(`Verbrauch: ${e.verbrauch.zuege} Züge, ${e.verbrauch.token} Token`);
+    if (e.verbrauch) z.push(`Verbrauch: ${verbrauchText(e.verbrauch)}`);
     if (e.ordner) z.push(`Ordner: ${e.ordner}`);
     z.push('');
   }

@@ -124,7 +124,9 @@ export class Gedaechtnis {
     this.letzteAufnahme = iso(this.jetzt());
   }
 
-  alleEpisoden(max = 400) {
+  // 2000 statt 400 (26.11.2026, Nr. 1294): mit Vorgangs- und Verdichtungs-Episoden kommen 30–60 je Tag dazu; mit 400 fiele, was älter als
+  // gut eine Woche ist, aus der Suche (Treffer ohne Datei werden verworfen). Gelesen wird je Suche nur, was es gibt.
+  alleEpisoden(max = 2000) {
     const liste = [];
     let tage = [];
     try {

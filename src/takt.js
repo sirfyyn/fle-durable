@@ -68,7 +68,25 @@ export const TAKT_VORGABE = [
     text:
       'Stündliche Prüfung: Was liegt (denken.liegt) und welche deiner Vorgänge sind fällig? ' +
       'Erledige höchstens ein fälliges Kleines; ist nichts fällig, tu nichts und melde nichts. ' +
+      // Besitzer 24.11.2026, Nr. 1271 (INC-6055): der VPS-Neustart lief hier als „Kleines“, und der Ausfall danach blieb 45 min still.
+      'Nie Kleines: Neustart, Upgrade oder Herunterfahren eines Knotens; eine unbeantwortet zurückgefallene Freigabe ist kein Ja. ' +
+      'Ausnahme vom Schweigen: Ist ein Knoten oder Dienst gestört, nachdem du ihn geändert hast, oder bleibt einer deiner Vorgänge ' +
+      'mit Ausfall offen, melde es Besitzer sofort mit matrix_senden (Stand, Ursache soweit bekannt, nächster Schritt; in der Ruhezeit dringend). ' +
       'Schließe mit einem Satz.',
+  },
+  {
+    // Node-Rundgang (Besitzer 11.11.2026, Nr. 1029/1030/1032): Persona ist für jeden Node zuständig. Das Skript läuft ohne Modell.
+    id: 'rundgang',
+    um: '06:45',
+    fenster_min: 240,
+    schleife: 'arbeit',
+    art: 'schreiben',
+    text:
+      'Node-Rundgang (täglich 06:45): Führe python3 /opt/fyos/agent-runner/node_rundgang.py --ablage /var/lib/fyos-agent/rundgang aus ' +
+      '(nur lesend; Rückgabewert 3 heißt Abweichungen). Ohne neue Abweichung tu nichts und melde nichts. Je neuer Abweichung erst ' +
+      'einen offenen Vorgang suchen, sonst einen anlegen, dann nach Stufe handeln: frei = nachsehen und Kleines beheben; ' +
+      'freigabe = Plan mit Rückweg an den Vorgang, wartet auf Besitzer; vorbereiten = Liste der größten Posten, nichts löschen. ' +
+      'Montags zusätzlich je Node die Update-Liste als Plan (Skill node-rundgang).',
   },
   {
     id: 'nacht',

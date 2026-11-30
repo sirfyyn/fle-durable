@@ -229,7 +229,7 @@ test('/neu beginnt einen neuen Kontext, der Verlauf bleibt sichtbar', async () =
   });
 });
 
-test('Ginnys Hauptgespräch: verändernde Befehle brauchen --ja, /verdichten ist dort gesperrt', async () => {
+test('Ginnys Hauptgespräch: verändernde Befehle brauchen --ja, auch /verdichten', async () => {
   await mitRunner('persona', async ({ runner }) => {
     const root = runner.root.id;
     const neu = (await runner.sende(root, '/neu')).befehl;
@@ -243,9 +243,13 @@ test('Ginnys Hauptgespräch: verändernde Befehle brauchen --ja, /verdichten ist
     // Nur ansehen braucht keine Bestätigung.
     assert.equal((await runner.sende(root, '/modell')).befehl.ok, true);
 
+    const ohne = (await runner.sende(root, '/verdichten')).befehl;
+    assert.equal(ohne.ok, false);
+    assert.match(ohne.text, /Ginnys Hauptgespräch/);
+    assert.match(ohne.text, /--ja/);
     const v = (await runner.sende(root, '/verdichten --ja')).befehl;
-    assert.equal(v.ok, false);
-    assert.match(v.text, /verdichtet der Runner selbst/);
+    assert.equal(v.ok, true);
+    assert.match(v.text, /Verdichtung gestartet \(Aufgabe/);
 
     const mit = (await runner.sende(root, '/modell hausmodell-max --ja')).befehl;
     assert.equal(mit.ok, true);

@@ -25,7 +25,7 @@ import { wacheHooks } from './wache.js';
  *   `gedaechtnis` ist die Gedächtnis-Instanz (src/persona/gedaechtnis.js); ohne sie oder ausgeschaltet gibt es weder Abschnitt noch Werkzeuge.
  * @returns {{ sections: object[], hooks: object[], tools: object[] }}
  */
-export function ginnyErweiterung({ cfg, hub: _hub, runner, env = process.env, fetch: holen, cwdFuer, gedaechtnis } = {}) {
+export function ginnyErweiterung({ cfg, hub: _hub, runner, env = process.env, fetch: holen, cwdFuer, gedaechtnis, harness = null } = {}) {
   const cwd = cwdFuer ?? (typeof runner?.cwdFuer === 'function' ? (id) => runner.cwdFuer(id) : undefined);
 
   // Das Regelwerk ist Ginnys Identität: ein stabiler Abschnitt, bei jedem Zug neu gelesen (unverändert = gleicher Text).
@@ -57,7 +57,8 @@ export function ginnyErweiterung({ cfg, hub: _hub, runner, env = process.env, fe
   return {
     sections: [regelwerk, zusatz, ...kontextSektionen({ cfg, env }), ...gedaechtnisSektionen(gedaechtnis), ...maya.sections],
     // Redaktion (schwärzt Ausgaben), Geheimnis-Wache (keine Secret-Werte in Ausgangstexten), Wache (Zerstörendes).
-    hooks: [...redaktionHooks(), ...geheimnisWacheHooks(), ...wacheHooks({ cfg, env, cwdFuer: cwd }), ...maya.hooks],
+    // `harness` braucht die Wache nur im lokalen Einstieg: dort fragt sie den Menschen selbst (src/rueckfrage.js).
+    hooks: [...redaktionHooks(), ...geheimnisWacheHooks(), ...wacheHooks({ cfg, env, cwdFuer: cwd, harness }), ...maya.hooks],
     tools: [
       ...berichtWerkzeuge({ env }),
       ...matrixWerkzeuge({ env, ...(holen ? { fetch: holen } : {}) }),

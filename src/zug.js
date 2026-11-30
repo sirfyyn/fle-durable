@@ -10,7 +10,7 @@
  */
 import { NUTZUNG as UsageDoc, aktivesFensterImHandler, konfigurieren as configure } from './lauf/index.js';
 import { LaufListe } from './documents.js';
-import { VERSUCHE_MAX, beobachte, tokenAusNutzung } from './harness2.js';
+import { VERSUCHE_MAX, beobachte, cacheAusNutzung, tokenAusNutzung } from './harness2.js';
 import { aufruferMerken } from './aufrufer.js';
 
 /** Nur Text, ohne Werkzeugmarken: das Merkmal soll die Antwort sehen, nicht unsere Spur. */
@@ -147,9 +147,11 @@ export function erstelleZug(cfg, { spielmodus, pauseMs, gate } = {}) {
     }
     const nutzung = await runtime.snapshot(UsageDoc, rec.kindId, context).catch(() => undefined);
     const token = tokenAusNutzung(nutzung);
+    const cache = cacheAusNutzung(nutzung);
     await runtime.commit(async (tx, current) => {
       const c = current.state.checkpoint;
-      const verbrauch = { ...c.verbrauch, token: c.verbrauch.token + token };
+      // Nur neu gerechnete Token zählen gegen das Budget; Cache-Lesungen stehen daneben (Nr. 1369).
+      const verbrauch = { ...c.verbrauch, token: c.verbrauch.token + token, cache: (Number(c.verbrauch.cache) || 0) + cache };
       await listeAktualisieren(tx, task.id, (e) => {
         e.verbrauch = verbrauch;
       });

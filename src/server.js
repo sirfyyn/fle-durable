@@ -7,20 +7,28 @@
  */
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { extname, join, resolve, sep } from 'node:path';
+import { freemem, totalmem } from 'node:os';
+import { basename, extname, join, resolve, sep } from 'node:path';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { Wartend } from './documents.js';
 import { KONTEXT } from './lauf/index.js';
-import { oeffentlicheSicht } from './config.js';
+import { kann, oeffentlicheSicht } from './config.js';
 import { EinmalCodes } from './einmalcode.js';
 import { OrdnerFehler, ordnerAuflisten, ordnerNochGueltig, wurzelHinzufuegen } from './ordner.js';
-import { dateiLesen } from './datei.js';
+import { dateiLesen, dateiRohLesen } from './datei.js';
+import { ANHANG_GRENZEN } from './anhaenge.js';
+import { Betriebslage, macVerfuegbar } from './betrieb.js';
+import { WissenFehler, wissenLesen, wissenSuchen } from './wissen-weg.js';
+import { KonnektorFehler, konnektorenLage, kontoPruefen } from './konnektoren.js';
 import { RuheFehler } from './ruhe.js';
 import { SucheFehler } from './suche.js';
 import { VerwaltungsFehler } from './verwaltung.js';
-import { fehlerText, sprache as aktuelleSprache } from './i18n.js';
+import { fehlerText, sprache as aktuelleSprache, tx } from './i18n.js';
 import { isPlatformPath, routePlatform } from './platform/http.js';
 import { FLE_LINK_CALLER, fleLinkMay, healthView, isFleLinkRoute, queueView, routeFleLink } from './fle-link.js';
+
+// Größte Nachricht mit Anhängen (wie `limits.maxBodyBytes` des lokalen Einstiegs): Bilder und Dateien kommen als base64 im Körper.
+const ANHANG_KOERPER = 28 * 1024 * 1024;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -443,6 +451,9 @@ async function routeEreignisse({ req, res, pfad, methode, runner, grenze, ingres
   throw new HttpFehler(404, `Unbekannte Route: ${methode} ${pfad}`);
 }
 
+/** Je Runner eine Lage für die Tafel „Betrieb“ (hält ihr Ergebnis 15 s). */
+const BETRIEBSLAGEN = new WeakMap();
+
 async function routeApi({ req, res, url, pfad, runner, cfg, grenze, wer, verwaltung, sprache, codes, ingress }) {
   const methode = req.method ?? 'GET';
   const teile = pfad.split('/').filter(Boolean);
@@ -495,6 +506,7 @@ async function routeApi({ req, res, url, pfad, runner, cfg, grenze, wer, verwalt
       stream: (r, lauf, id) => stromGespräch(r, lauf, id, { ereignisName: 'events' }),
       error: (status, text) => new HttpFehler(status, text),
       modellTor: ingress?.modellTor ?? null,
+      ingress,
     });
     return;
   }
@@ -524,7 +536,58 @@ async function routeApi({ req, res, url, pfad, runner, cfg, grenze, wer, verwalt
         model: ingress?.modellTor?.stand ?? null,
       });
     }
-    json(res, 200, { ok: true, ...h, ...englisch, konfiguration: oeffentlicheSicht(cfg) });
+    // Voller Runner: darf der Agent gerade von selbst arbeiten? Der Stand des Hintergrund-Tors ({offen, warum, geprueft}); zu ist es
+    // auch, wenn das Modell oder sein Tor nicht antwortet. Die Oberfläche zeigt es neben dem Zustand der Sitzung. Nur lesend.
+    const tor = typeof ingress?.tor?.zustand === 'function' ? ingress.tor.zustand() : null;
+    const arbeit = tor && typeof tor.offen === 'boolean' ? { arbeit: { offen: tor.offen, warum: String(tor.warum ?? '').slice(0, 200), geprueft: tor.geprueft ?? null } } : {};
+    json(res, 200, { ok: true, ...h, ...englisch, ...arbeit, konfiguration: oeffentlicheSicht(cfg) });
+    return;
+  }
+
+  // Tafel „Konnektoren“ (src/konnektoren.js): Konten über den Hub, Prüfung auf Klick, Fähigkeiten dieses Runners; nur lesend
+  if (kann(cfg, 'konnektoren') && methode === 'GET' && (pfad === '/api/konnektoren' || pfad === '/api/konnektoren/pruefen')) {
+    try {
+      const daten = pfad === '/api/konnektoren' ? await konnektorenLage(runner.hub, cfg) : await kontoPruefen(runner.hub, url.searchParams.get('anbieter'));
+      json(res, 200, { ok: true, ...daten });
+    } catch (fehler) {
+      if (fehler instanceof KonnektorFehler) throw new HttpFehler(fehler.status, fehler.message);
+      throw new HttpFehler(502, `Hub: ${String(fehler?.message ?? fehler).slice(0, 200)}`);
+    }
+    return;
+  }
+
+  // Tafel „Wissen“ (src/wissen-weg.js): Suche und Lesen über den Hub; nur lesend
+  if (kann(cfg, 'wissen') && methode === 'GET' && (pfad === '/api/wissen' || pfad === '/api/wissen/lesen')) {
+    try {
+      const daten =
+        pfad === '/api/wissen'
+          ? await wissenSuchen(runner.hub, { q: url.searchParams.get('q'), limit: url.searchParams.get('limit'), gedaechtnis: url.searchParams.get('gedaechtnis') === '1' })
+          : await wissenLesen(runner.hub, url.searchParams.get('adresse'));
+      json(res, 200, { ok: true, ...daten });
+    } catch (fehler) {
+      if (fehler instanceof WissenFehler) throw new HttpFehler(fehler.status, fehler.message);
+      throw new HttpFehler(502, `Hub: ${String(fehler?.message ?? fehler).slice(0, 200)}`);
+    }
+    return;
+  }
+
+  // Tafel „Betrieb“ (src/betrieb.js): Modell, Hub, Knoten des Clusters; nur lesend, 15 s gehalten
+  if (kann(cfg, 'betrieb') && methode === 'GET' && pfad === '/api/betrieb') {
+    let lage = BETRIEBSLAGEN.get(runner);
+    if (!lage) {
+      lage = new Betriebslage({
+        hub: runner.hub,
+        // FLE Link auf diesem Rechner (Tempo des Modells, RAM, GPUs): lokal auf seiner Vorgabe-Adresse, sonst nur, wenn eingetragen
+        flelink: cfg.pi_durable?.flelinkStudio ?? (cfg.pi_durable?.lokal === true ? 'http://127.0.0.1:8642' : null),
+        system: { totalmem, freemem, verfuegbar: process.platform === 'darwin' ? macVerfuegbar : null },
+        modell: () => {
+          const stand = ingress?.modellTor?.stand ?? null;
+          return { name: cfg.pi_durable?.model?.default ?? null, antwortet: stand && typeof stand.offen === 'boolean' ? stand.offen : null };
+        },
+      });
+      BETRIEBSLAGEN.set(runner, lage);
+    }
+    json(res, 200, { ok: true, ...(await lage.lage()) });
     return;
   }
 
@@ -574,7 +637,9 @@ async function routeApi({ req, res, url, pfad, runner, cfg, grenze, wer, verwalt
     const wurzeln = cfg.pi_durable.ordnerErlaubt ?? [];
     try {
       const dateien = ['1', 'true'].includes(url.searchParams.get('dateien') ?? '');
-      json(res, 200, { ok: true, ...(await ordnerAuflisten(wurzeln, url.searchParams.get('pfad'), { dateien, sperre: cfg.pi_durable.dateiSperre ?? [] })) });
+      // Nur im lokalen Einstieg (Tafel „Dateien“ der Oberfläche): mit `versteckt=1` stehen auch Punkt-Dateien in der Liste.
+      const versteckt = kann(cfg, 'dateien') && ['1', 'true'].includes(url.searchParams.get('versteckt') ?? '');
+      json(res, 200, { ok: true, ...(await ordnerAuflisten(wurzeln, url.searchParams.get('pfad'), { dateien, versteckt, sperre: cfg.pi_durable.dateiSperre ?? [] })) });
     } catch (fehler) {
       if (!(fehler instanceof OrdnerFehler)) throw fehler;
       json(res, fehler.status, { ok: false, fehler: fehler.code, meldung: fehler.message, wurzeln, erlaubt: wurzeln.length > 0 });
@@ -584,29 +649,45 @@ async function routeApi({ req, res, url, pfad, runner, cfg, grenze, wer, verwalt
 
   // Eine Textdatei lesen (src/datei.js): nur innerhalb des Ordners der Sitzung (`gespraech`, nur wenn sie einen eigenen
   // Ordner hat) oder einer erlaubten Wurzel. Nur lesend; das Token ist oben schon geprüft.
+  // Nur im lokalen Einstieg (für die Fläche „Diff und Datei“ der Oberfläche): mit `gespraech` sind auch die Anhänge dieses
+  // Gesprächs lesbar (sie liegen im Datenordner, außerhalb der Wurzeln), und `bild=1` gibt eine Bilddatei als Bild heraus
+  // (Base64, große Bilder verkleinert). Der volle Runner kennt beides nicht.
   if (methode === 'GET' && pfad === '/api/datei') {
     const wurzeln = cfg.pi_durable.ordnerErlaubt ?? [];
+    const lokal = kann(cfg, 'bilder');
     try {
       let basis = null;
+      let basen = wurzeln;
       const gespraechId = url.searchParams.get('gespraech');
       if (gespraechId) {
         let g = null;
+        // Gesprächs-IDs sind in pi-durable Zahlen (wie bei /api/gespraech/:id).
+        const id = /^\d+$/.test(gespraechId) ? Number(gespraechId) : gespraechId;
         try {
-          // Gesprächs-IDs sind in pi-durable Zahlen (wie bei /api/gespraech/:id).
-          g = await runner.gespraech(/^\d+$/.test(gespraechId) ? Number(gespraechId) : gespraechId);
+          g = await runner.gespraech(id);
         } catch {
           g = null;
         }
         if (!g) throw new OrdnerFehler(404, 'gespraech_nicht_gefunden', 'Gespräch nicht gefunden');
         basis = ordnerNochGueltig(wurzeln, g.meta?.ordner);
+        const anhaenge = lokal ? runner.anhaenge?.ordnerFuer(id) : null;
+        if (anhaenge) basen = [...wurzeln, anhaenge];
       }
-      const d = await dateiLesen({
-        wurzeln,
-        basis,
-        sperre: cfg.pi_durable.dateiSperre ?? [],
-        pfad: url.searchParams.get('pfad'),
-        max: url.searchParams.get('max') ?? undefined,
-      });
+      const frage = { wurzeln: basen, basis, sperre: cfg.pi_durable.dateiSperre ?? [], pfad: url.searchParams.get('pfad') };
+      if (lokal && ['1', 'true'].includes(url.searchParams.get('bild') ?? '')) {
+        const roh = await dateiRohLesen({ ...frage, maxBytes: ANHANG_GRENZEN.bildBytes });
+        let bild;
+        try {
+          bild = await runner.anhaenge.ansicht(roh.daten, basename(roh.pfad));
+        } catch (fehler) {
+          if (fehler?.status === 415) throw new OrdnerFehler(415, 'kein_bild', fehler.message);
+          if (fehler?.status === 413) throw new OrdnerFehler(413, 'zu_gross', fehler.message);
+          throw fehler;
+        }
+        json(res, 200, { ok: true, pfad: roh.pfad, groesse: roh.groesse, geaendert: roh.geaendert, ...bild });
+        return;
+      }
+      const d = await dateiLesen({ ...frage, max: url.searchParams.get('max') ?? undefined });
       json(res, 200, { ok: true, ...d });
     } catch (fehler) {
       if (!(fehler instanceof OrdnerFehler)) throw fehler;
@@ -641,6 +722,8 @@ async function routeApi({ req, res, url, pfad, runner, cfg, grenze, wer, verwalt
     } catch (fehler) {
       // Jeder Ordnerfehler (nicht freigegeben, außerhalb, fehlt, kein Ordner) ist für den Aufrufer ein 400 mit klarer Meldung.
       if (fehler instanceof OrdnerFehler) throw new HttpFehler(400, `Ordner abgelehnt (${fehler.code}): ${fehler.message}`);
+      // z. B. ein unbekannter Modus (src/modus.js): die Eingabe ist falsch, nicht der Runner
+      if (Number.isInteger(fehler?.status) && fehler.status < 500) throw new HttpFehler(fehler.status, fehler.message);
       throw fehler;
     }
     return;
@@ -662,7 +745,31 @@ async function routeApi({ req, res, url, pfad, runner, cfg, grenze, wer, verwalt
 
     if (methode === 'PATCH' && !rest) {
       const body = await leseJson(req, grenze);
-      json(res, 200, { ok: true, gespraech: await runner.aendereGespraech(id, body) });
+      let g;
+      try {
+        g = await runner.aendereGespraech(id, body);
+      } catch (fehler) {
+        // z. B. ein unbekannter Modus (src/modus.js): die Eingabe ist falsch, nicht der Runner
+        if (Number.isInteger(fehler?.status) && fehler.status < 500) throw new HttpFehler(fehler.status, fehler.message);
+        throw fehler;
+      }
+      json(res, 200, { ok: true, gespraech: g });
+      return;
+    }
+
+    // Git je Sitzung (src/arbeitsbaum.js): Stand, Commit, PR. Fehler von git kommen als 400/404/409 mit der Meldung zurück.
+    if (rest === 'git' || rest === 'git/commit' || rest === 'git/pr') {
+      try {
+        if (methode === 'GET' && rest === 'git') json(res, 200, { ok: true, ...(await runner.gitStand(id)) });
+        else if (methode === 'POST' && rest === 'git/commit') json(res, 200, { ok: true, ...(await runner.gitCommit(id, (await leseJson(req, grenze)).nachricht)) });
+        else if (methode === 'POST' && rest === 'git/pr') {
+          const b = await leseJson(req, grenze);
+          json(res, 200, { ok: true, ...(await runner.gitPr(id, { titel: b.titel, text: b.text })) });
+        } else throw new HttpFehler(405, 'Methode nicht erlaubt');
+      } catch (fehler) {
+        if (Number.isInteger(fehler?.status) && fehler.status < 500) throw new HttpFehler(fehler.status, fehler.message);
+        throw fehler;
+      }
       return;
     }
 
@@ -674,6 +781,13 @@ async function routeApi({ req, res, url, pfad, runner, cfg, grenze, wer, verwalt
       return;
     }
 
+    // Die Aufgabenliste, die der Agent mit `todo` führt (aufgabenliste.js). Steht auch in der Ansicht; hier für die Leiste allein.
+    if (methode === 'GET' && rest === 'aufgaben') {
+      if (!(await runner.gespraech(id))) throw new HttpFehler(404, 'Gespräch nicht gefunden');
+      json(res, 200, { ok: true, ...(await runner.aufgaben(id)) });
+      return;
+    }
+
     if (methode === 'GET' && rest === 'ereignisse') {
       await stromGespräch(res, runner, id, { voll: url.searchParams.get('voll') === '1' });
       return;
@@ -682,7 +796,8 @@ async function routeApi({ req, res, url, pfad, runner, cfg, grenze, wer, verwalt
     if (methode === 'POST' && rest === 'nachricht') {
       // Nur die tiefe Ruhe hält auch Besitzer an (Standard lässt seine Nachrichten durch).
       if (runner.ruhe?.sperrtMax()) throw new HttpFehler(423, 'Ruhe (tief): Nachrichten werden nicht bearbeitet, bis die Ruhe aufgehoben ist');
-      const body = await leseJson(req, grenze);
+      // Mit Anhängen (`pi_durable.oberflaeche.anhaenge`, im lokalen Einstieg ohnehin) darf die Nachricht so groß sein wie die Anhänge zusammen.
+      const body = await leseJson(req, kann(cfg, 'anhaenge') ? Math.max(grenze, ANHANG_KOERPER) : grenze);
       if (body.kanal === 'sprache') {
         // Der Nachrichtenweg mit Kanal Sprache ist derselbe wie POST /api/sprache/aeusserung, nur mit festem Gespräch.
         if (!sprache) throw new HttpFehler(503, 'Sprachkanal nicht eingerichtet');
@@ -694,9 +809,46 @@ async function routeApi({ req, res, url, pfad, runner, cfg, grenze, wer, verwalt
         }
         return;
       }
+      // Ohne Modell bekäme die Nachricht drei Fehlversuche und wäre verbraucht (Mangel F9, 11.11.2026): lieber gleich sagen, dass
+      // keines antwortet. Das Tor gibt es nur im lokalen Einstieg (durable.js); Ginnys Runner hat die Provider-Kette. Befehle
+      // (`/hilfe`, `/modell` …) brauchen kein Modell und gehen immer durch.
+      // das Tor des Modells, das diese Sitzung benutzt (ein gefundenes Modell hat sein eigenes, src/modellquellen.js)
+      const modellTor = typeof runner.modellTorFuer === 'function' ? await runner.modellTorFuer(id, ingress?.modellTor ?? null) : ingress?.modellTor ?? null;
+      const istBefehl = String(body.text ?? '').trimStart().startsWith('/');
+      if (modellTor && !istBefehl && !(await modellTor.offen())) {
+        const grund = modellTor.stand?.grund ? ` (${modellTor.stand.grund})` : '';
+        // Halten statt ablehnen (Offene Punkte: „Ereignis halten, bis das Modell antwortet“): die Nachricht geht dauerhaft in die
+        // Warteschlange des Eingangs, die erst ausliefert, wenn das Tor wieder offen ist, und kommt dann wortgetreu in diesem
+        // Gespräch an. Ohne Eingang (oder mit Anhängen, die die Warteschlange nicht trägt) bleibt es bei der klaren Absage.
+        // Nur mit laufendem Ausgeber (`ingress.aktiv`, proactive.enabled): sonst bliebe die Nachricht für immer liegen.
+        if (ingress?.aktiv === true && typeof ingress.einreihen === 'function' && !(Array.isArray(body.anhaenge) && body.anhaenge.length)) {
+          const anfrage = String(body.requestId ?? '').trim() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+          await ingress.einreihen({
+            id: `gehalten:${id}:${anfrage}`, text: body.text, quelle: wer === 'app' || wer === 'lokal' ? 'app' : 'api', von: wer ?? 'api',
+            klasse: wer === 'app' || wer === 'lokal' ? 'max' : 'hintergrund', gespraech: id, wortlaut: true,
+          });
+          json(res, 202, {
+            ok: true, gehalten: true,
+            hinweis: tx(`Das Modell antwortet gerade nicht${grund}; die Nachricht ist gespeichert und geht los, sobald es wieder antwortet`,
+              `The model does not answer right now${grund}; the message is saved and will be sent as soon as it answers again`),
+          });
+          return;
+        }
+        throw new HttpFehler(503, tx(`Das Modell antwortet nicht${grund}; die Nachricht wurde nicht angenommen`, `The model does not answer${grund}; the message was not accepted`));
+      }
       // Vorfahrt nur für Besitzer' eigenes Token (App) bzw. ohne Token; benannte Tokens anderer Rufer laufen im Hintergrund.
       const klasse = wer === 'app' || wer === 'lokal' ? 'max' : 'hintergrund';
-      const r = await runner.sende(id, body.text, { art: body.art, requestId: body.requestId, klasse });
+      // `anhaenge` (Bilder, Dateien an der Nachricht, src/anhaenge.js) gibt es im lokalen Einstieg und am vollen Runner mit
+      // `pi_durable.oberflaeche.anhaenge`; sonst liest er das Feld wie bisher nicht. Was an einem Anhang nicht stimmt (zu groß,
+      // kein Bild), ist ein Fehler der Anfrage.
+      const anhaenge = kann(cfg, 'anhaenge') && Array.isArray(body.anhaenge) && body.anhaenge.length ? body.anhaenge : null;
+      let r;
+      try {
+        r = await runner.sende(id, body.text, { art: body.art, requestId: body.requestId, klasse, ...(anhaenge ? { anhaenge } : {}) });
+      } catch (fehler) {
+        if (anhaenge && Number.isInteger(fehler?.status) && fehler.status < 500) throw new HttpFehler(fehler.status, fehler.message);
+        throw fehler;
+      }
       json(res, 200, { ok: true, ...r });
       return;
     }
@@ -732,6 +884,55 @@ async function routeApi({ req, res, url, pfad, runner, cfg, grenze, wer, verwalt
       json(res, 201, { ok: true, lauf: await runner.neuerLauf(id, body) });
       return;
     }
+
+    // Dateisuche im Ordner der Sitzung (nur lokaler Einstieg, Tafel „Dateien“ der Oberfläche): Dateien, deren Pfad den
+    // getippten Text enthält, auf demselben Weg gefunden wie beim Werkzeug `find` (beachtet .gitignore, ohne Gesperrtes).
+    if (kann(cfg, 'dateien') && methode === 'GET' && rest === 'dateien') {
+      try {
+        const limit = url.searchParams.get('limit');
+        json(res, 200, { ok: true, ...(await runner.dateienSuche(id, url.searchParams.get('q') ?? '', limit === null ? undefined : Number(limit))) });
+      } catch (fehler) {
+        if (Number.isInteger(fehler?.status) && fehler.status < 500) throw new HttpFehler(fehler.status, fehler.message);
+        throw fehler;
+      }
+      return;
+    }
+
+    // Stände und Zurückspulen (nur lokaler Einstieg, Paket A5 dritter Teil, src/staende.js): die geänderten Dateien und die
+    // Stände eines Gesprächs, der Unterschied einer Datei gegen den Stand vor der Arbeit des Agenten, und zurück auf einen
+    // Stand oder eine Datei zurück. Ein Konflikt (die Datei wurde seitdem von jemand anderem geändert) ist 409 mit der Liste.
+    if (kann(cfg, 'staende') && (rest === 'staende' || rest === 'staende/diff' || rest === 'zurueck')) {
+      try {
+        if (methode === 'GET' && rest === 'staende') {
+          json(res, 200, { ok: true, ...(await runner.staendeVon(id)) });
+          return;
+        }
+        if (methode === 'GET' && rest === 'staende/diff') {
+          json(res, 200, { ok: true, ...(await runner.staendeDiff(id, url.searchParams.get('pfad') ?? '')) });
+          return;
+        }
+        if (methode === 'POST' && rest === 'zurueck') {
+          const body = await leseJson(req, grenze);
+          const r = await runner.zurueck(id, {
+            stand: body.stand ?? null,
+            datei: body.datei ?? null,
+            dateien: body.dateien !== false,
+            gespraech: body.gespraech !== false,
+            trotzdem: body.trotzdem === true,
+            probe: body.probe === true,
+          });
+          json(res, 200, { ok: true, ...r });
+          return;
+        }
+      } catch (fehler) {
+        if (fehler?.status === 409 && Array.isArray(fehler.konflikte)) {
+          json(res, 409, { ok: false, fehler: fehler.message, konflikte: fehler.konflikte.map((k) => ({ relativ: k.relativ })) });
+          return;
+        }
+        if (Number.isInteger(fehler?.status) && fehler.status < 500) throw new HttpFehler(fehler.status, fehler.message);
+        throw fehler;
+      }
+    }
   }
 
   if (methode === 'GET' && pfad === '/api/dokumente') {
@@ -750,6 +951,9 @@ async function routeApi({ req, res, url, pfad, runner, cfg, grenze, wer, verwalt
       entscheidung: body.entscheidung,
       notiz: body.notiz,
       von: body.von,
+      // nur bei Rückfragen bzw. Plänen des lokalen Einstiegs wirksam (src/rueckfrage.js, src/modus.js)
+      sitzung: body.sitzung === true,
+      modus: typeof body.modus === 'string' ? body.modus : null,
     });
     json(res, 200, { ok: true, freigaben });
     return;
@@ -770,6 +974,60 @@ async function routeApi({ req, res, url, pfad, runner, cfg, grenze, wer, verwalt
   if (methode === 'POST' && teile[1] === 'laeufe' && teile[3] === 'abbrechen') {
     const r = await runner.laufAbbrechen(decodeURIComponent(teile[2]));
     json(res, 200, { ok: true, ergebnis: r });
+    return;
+  }
+
+  // Hintergrundjobs (jobs.js, nur lesen): die Liste für die Leiste und die Ausgabe eines Jobs. Gestartet und gestoppt wird
+  // über die Werkzeuge des Agenten (hintergrund_*).
+  if (methode === 'GET' && pfad === '/api/jobs') {
+    json(res, 200, { ok: true, jobs: runner.jobs() });
+    return;
+  }
+
+  if (methode === 'GET' && teile[1] === 'jobs' && teile[2] && !teile[3]) {
+    const j = runner.jobAusgabe(decodeURIComponent(teile[2]), url.searchParams.get('zeilen') ?? undefined);
+    if (!j) throw new HttpFehler(404, 'Job nicht gefunden');
+    json(res, 200, { ok: true, job: j });
+    return;
+  }
+
+  // Browser des Agenten für die Fläche in der Oberfläche (nur lokaler Einstieg, Paket A6): Stand, Bild der Seite und die
+  // Bedienung durch den Menschen (Adresse, zurück, vor, neu laden, Klick, Rad, Text, Taste, beenden). Sonst 404.
+  if (kann(cfg, 'browser') && teile[1] === 'browser') {
+    const weiter = async (fn) => {
+      try {
+        return await fn();
+      } catch (fehler) {
+        if (Number.isInteger(fehler?.status) && fehler.status < 500) throw new HttpFehler(fehler.status, fehler.message);
+        throw fehler;
+      }
+    };
+    if (methode === 'GET' && pfad === '/api/browser') {
+      json(res, 200, { ok: true, browser: await weiter(() => runner.browserStand()) });
+      return;
+    }
+    if (methode === 'GET' && pfad === '/api/browser/bild') {
+      json(res, 200, { ok: true, browser: await weiter(() => runner.browserBild(String(url.searchParams.get('kenn') ?? '').slice(0, 40))) });
+      return;
+    }
+    if (methode === 'POST' && pfad === '/api/browser/aktion') {
+      const body = await leseJson(req, grenze);
+      const aktion = String(body?.aktion ?? '');
+      if (!aktion) throw new HttpFehler(400, tx('aktion fehlt', 'aktion is missing'));
+      json(res, 200, { ok: true, browser: await weiter(() => runner.browserAktion({ ...body, aktion })) });
+      return;
+    }
+  }
+
+  // Was der Runner an einer Nachricht annimmt (nur lokaler Einstieg, Paket A7, src/anhaenge.js): ob das Modell Bilder sieht und
+  // die Grenzen. Die Oberfläche richtet ihre Büroklammer danach; ohne diesen Weg bleibt sie beim eingebetteten Text.
+  if (kann(cfg, 'anhaenge') && methode === 'GET' && pfad === '/api/anhaenge') {
+    try {
+      json(res, 200, { ok: true, ...(await runner.anhaengeStand()) });
+    } catch (fehler) {
+      if (Number.isInteger(fehler?.status) && fehler.status < 500) throw new HttpFehler(fehler.status, fehler.message);
+      throw fehler;
+    }
     return;
   }
 
@@ -850,7 +1108,9 @@ async function routeApi({ req, res, url, pfad, runner, cfg, grenze, wer, verwalt
   }
 
   if (methode === 'GET' && teile[1] === 'werkzeuge' && teile[2]) {
-    json(res, 200, { ok: true, werkzeug: await runner.werkzeugSchema(decodeURIComponent(teile.slice(2).join('/'))) });
+    const werkzeug = await runner.werkzeugSchema(decodeURIComponent(teile.slice(2).join('/')));
+    if (werkzeug === null) throw new HttpFehler(404, tx('Kein Hub eingerichtet: es gibt keine Hub-Werkzeuge', 'No hub configured: there are no hub tools'));
+    json(res, 200, { ok: true, werkzeug });
     return;
   }
 

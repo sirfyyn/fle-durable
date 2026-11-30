@@ -4,7 +4,7 @@
  *   { "ports": { "sources": ["builtin", { "use": "./examples/folder-source.js", "folder": "~/inbox", "every_s": 10 }] } }
  *
  * The file name is the event id, so a file that stays is not handed over twice; handled files move to <folder>/done.
- * Check it with:  fle-durable check-source ./examples/folder-source.js
+ * A relative path in "use" counts from the folder of the config file.
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';

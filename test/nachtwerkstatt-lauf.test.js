@@ -68,6 +68,9 @@ function skillsBaum(name) {
   const wurzel = join(tmp, name, 'repo');
   mkdirSync(join(wurzel, 'skills', 'agenten', 'demo-skill'), { recursive: true });
   writeFileSync(join(wurzel, 'skills', 'agenten', 'demo-skill', 'SKILL.md'), '# Demo\n\nTue etwas Nützliches. Siehe Lektion.\n');
+  // Ein Leitplanken-Skill mit Aufgabendatei und höherem Gewicht: darf nie gewählt werden (28.11.2026, max-grenzen auf Hauptserver).
+  mkdirSync(join(wurzel, 'skills', 'agenten', 'max-grenzen'), { recursive: true });
+  writeFileSync(join(wurzel, 'skills', 'agenten', 'max-grenzen', 'SKILL.md'), '# Grenzen\n\nNie ohne Freigabe handeln, nie Personen erkennen.\n');
   return wurzel;
 }
 
@@ -91,6 +94,7 @@ function baue(name, { spielmarke, nacht = {} } = {}) {
   const aufgaben = join(dir, 'skillsmith');
   mkdirSync(aufgaben, { recursive: true });
   writeFileSync(join(aufgaben, 'demo-skill.json'), JSON.stringify({ aufgaben: AUFGABEN, lektion: 'Lektion: der Dienst nutzt Port 9.' }));
+  writeFileSync(join(aufgaben, 'max-grenzen.json'), JSON.stringify({ aufgaben: AUFGABEN, gewicht: 5 }));
   const auf = join(dir, 'aufzeichnung');
   mkdirSync(auf, { recursive: true });
   writeFileSync(
@@ -321,6 +325,24 @@ test('Die ganze Nacht: Dreaming → Skillsmith → Nodesmith, nur Vorschläge, n
   }
 });
 
+test('Skillsmith ohne Skills im Repo: kein Kandidat, und der Bericht sagt, warum (28.11.2026)', async () => {
+  const b = baue('nacht-ohne-repo', { nacht: { repo: join(tmp, 'nacht-ohne-repo', 'kein-repo') } });
+  const { geber: g } = antwortGeber();
+  geber(b.faux, g);
+  const { runner } = await oeffnen(b);
+  try {
+    const start = await runner.nachtwerkstattStarten({ schmieden: ['skillsmith'] });
+    const stand = await fertig(runner, start.id);
+    const s = stand.outcome.result.schmieden.skillsmith;
+    assert.equal(s.status, 'kein-kandidat');
+    assert.match(s.zusammenfassung, /keine Skills mit Beispielaufgaben/);
+    assert.match(s.zusammenfassung, /demo-skill: .*kein-repo.*SKILL\.md fehlt/);
+    assert.match(s.zusammenfassung, /max-grenzen: Leitplanke, nicht editierbar/);
+  } finally {
+    await runner.close().catch(() => {});
+  }
+});
+
 test('Deckel: höchstens 3 offene Vorschläge; Schließen gibt Platz', async () => {
   const b = baue('nacht-deckel');
   const { geber: g, reihenfolge } = antwortGeber();
@@ -339,6 +361,11 @@ test('Deckel: höchstens 3 offene Vorschläge; Schließen gibt Platz', async () 
     }
     assert.equal(reihenfolge.length, 0, 'bei vollem Deckel wird kein Budget verbraucht');
     assert.equal(knoten.aufrufe.length, 0);
+    // Die Liste der Läufe sagt „übersprungen“ und warum, nicht „fertig“ (Nr. 1303)
+    const lauf = (await runner.laeufe()).find((l) => l.id === String(a.id));
+    assert.equal(lauf.status, 'uebersprungen');
+    assert.equal(erg.status, 'uebersprungen');
+    assert.match(lauf.antwort, /^Alle Schmieden übersprungen: deckel: 3 offene Vorschläge \(höchstens 3\)\.$/);
 
     await runner.vorschlagSchliessen('alt1', 'erledigt');
     const z = await runner.nachtwerkstattZustand();
@@ -356,6 +383,33 @@ test('Deckel: höchstens 3 offene Vorschläge; Schließen gibt Platz', async () 
   }
 });
 
+test('Verfall: Vorschläge, die 7 Nächte offen sind, verfallen beim Start und geben dem Deckel Platz (Nr. 1303)', async () => {
+  const b = baue('nacht-verfall');
+  const { geber: g } = antwortGeber();
+  geber(b.faux, g);
+  const { runner } = await oeffnen(b);
+  try {
+    await runner.harness.commit(async (tx) => {
+      const doc = await tx.doc(NachtDoc);
+      // 28.10. bis 27.11. hielten drei solche Vorschläge den Deckel voll; die Nacht hier ist der 24.10.
+      for (const [id, nacht] of [['a', '2026-10-10'], ['b', '2026-10-17'], ['c', '2026-10-18']]) {
+        doc.vorschlaege[id] = { id, schmiede: 'dreaming', nacht, status: 'offen', titel: id };
+      }
+    }, CTX);
+    const a = await runner.nachtwerkstattStarten({ schmieden: ['dreaming'] });
+    const erg = (await fertig(runner, a.id)).outcome.result;
+    assert.equal(erg.schmieden.dreaming.status, 'abgeschlossen', JSON.stringify(erg.schmieden.dreaming));
+    const doc = await runner.harness.snapshot(NachtDoc, CTX);
+    assert.deepEqual(['a', 'b', 'c'].map((id) => doc.vorschlaege[id].status), ['verfallen', 'verfallen', 'offen']);
+    assert.match(doc.vorschlaege.a.grund, /nach 7 Nächten ohne Entscheidung/);
+    assert.match(lies(join(b.ausgabe, erg.nacht), 'MORGENBERICHT.md'), /Verfallen nach 7 Nächten ohne Entscheidung: a, b\./);
+    const z = await runner.nachtwerkstattZustand();
+    assert.equal(z.offen, 2, 'c und der neue Dreaming-Vorschlag');
+  } finally {
+    await runner.close().catch(() => {});
+  }
+});
+
 test('Außerhalb des Ruhefensters startet nichts', async () => {
   const b = baue('nacht-tag');
   const { geber: g, reihenfolge } = antwortGeber();
@@ -366,6 +420,9 @@ test('Außerhalb des Ruhefensters startet nichts', async () => {
     const erg = (await fertig(runner, a.id)).outcome.result;
     assert.equal(erg.status, 'nicht-gestartet');
     assert.equal(erg.grund, 'ausserhalb-ruhefenster');
+    const lauf = (await runner.laeufe()).find((l) => l.id === String(a.id));
+    assert.equal(lauf.status, 'uebersprungen');
+    assert.match(lauf.antwort, /außerhalb des Ruhefensters/);
     assert.equal(reihenfolge.length, 0);
     assert.equal(knoten.aufrufe.length, 0);
     assert.equal((await runner.nachtwerkstattZustand()).fenster.jetzt_im_fenster, false);

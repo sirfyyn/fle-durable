@@ -32,6 +32,8 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { WERKZEUG_AUFRUF as ToolTask, haken as hook } from '../lauf/index.js';
 import { befehlFreigegeben, freigabeHinweis } from '../freigabe-befehl.js';
+import { tx } from '../i18n.js';
+import { WACHE_OHNE_LAUF, dateiAktion, wacheLokal } from '../modus.js';
 
 const SCHREIBEND = new Set(['write', 'edit']);
 const HAERTEN = new Set(['sperre', 'schreibend', 'hinweis']);
@@ -48,6 +50,25 @@ export const STANDARD_REGELN = {
       aktion: 'blockieren',
       haerte: 'schreibend',
       grund: 'Zugriff auf Zugangsdaten oder Geheimnisse ist nicht erlaubt',
+    },
+    {
+      // VPS-Vorfall 24.11.2026 (INC-6055, Besitzer Nr. 1271): `apt upgrade` und `reboot` per ssh liefen als „Kleines“ durch, der VPS
+      // fiel mit der Steuerebene des Tailnets aus. Steht vor den Hinweis-Regeln, damit auch `urteil` (erste passende Regel)
+      // `sudo reboot` als Sperre sieht; der Hook prüft ohnehin alle Treffer. `reboot-required` (Prüfdatei) trifft nicht.
+      id: 'knoten-neustart',
+      werkzeug: 'bash',
+      feld: 'command',
+      // reboot/poweroff nur als Befehl: nicht in Pfaden, nicht als Suchwort hinter grep/echo/last, danach Ende, Trenner,
+      // Anführungszeichen oder eine Option.
+      muster:
+        '(?<!\\b(?:grep|egrep|zgrep|rg|echo|printf|last)(?:\\s+-\\S+)*\\s+[\'"]?)(?<![\\w./-])(?:reboot|poweroff)' +
+        '(?=\\s*(?:$|[;&)\'"`\\n])|\\s+-)' +
+        '|(?<![\\w./-])shutdown\\s+(?:-[a-z]+|now|\\+?\\d)' +
+        '|\\bsystemctl\\s+(?:reboot|poweroff|halt|kexec|soft-reboot)\\b|(?<![\\w./-])init\\s+[06](?![\\w.])' +
+        '|\\bapt(?:-get)?\\s+(?:-\\S+\\s+)*(?:upgrade|full-upgrade|dist-upgrade)(?![\\w-])|\\bdo-release-upgrade\\b',
+      aktion: 'freigabe',
+      haerte: 'sperre',
+      grund: "Neustart, Herunterfahren oder Upgrade eines Knotens ist Besitzer' Entscheidung",
     },
     {
       id: 'zugangsdaten-befehl',
@@ -195,11 +216,58 @@ export function istSperre(u, werkzeug) {
   return false;
 }
 
-/** Text der Sperre, wie der alte `begruendung`, mit den Wegen des neuen Runners. */
-export function begruendung(u) {
+/**
+ * Die Gründe der eingebauten Regeln für den lokalen Einstieg (öffentlich): ohne Namen und in der Sprache der Oberfläche.
+ * Sie gelten nur, solange die Regel ihren eingebauten Wortlaut trägt; eine eigene Regeldatei (`FYOS_WACHE_REGELN`) behält
+ * ihren Text. Ginnys Runner nimmt das nicht: sein Wortlaut bleibt, wie er ist.
+ */
+const GRUND_LOKAL = {
+  'zugangsdaten-pfad': ['Die Datei enthält Zugangsdaten oder Geheimnisse', 'The file holds credentials or secrets'],
+  'knoten-neustart': [
+    'Neustart, Herunterfahren oder Upgrade des Rechners entscheidet der Mensch',
+    'Rebooting, shutting down or upgrading the machine is for the person to decide',
+  ],
+  'zugangsdaten-befehl': ['Der Befehl berührt Zugangsdaten', 'The command touches credentials'],
+  'rechte-erhoehen': ['Der Befehl läuft mit erhöhten Rechten (sudo)', 'The command runs with raised privileges (sudo)'],
+  'force-push': ['Force-Push verwirft fremde Commits', "Force push discards other people's commits"],
+  'rekursiv-loeschen': ['Rekursives Löschen entscheidet der Mensch', 'Recursive deletion is for the person to decide'],
+  'branch-loeschen': ['Einen Zweig löschen entscheidet der Mensch', 'Deleting a branch is for the person to decide'],
+  'lokal-verwerfen': ['Verwirft lokale Änderungen', 'Discards local changes'],
+  'cluster-loeschen': ['Löschen oder Leeren im Cluster entscheidet der Mensch', 'Deleting or draining in the cluster is for the person to decide'],
+  'dienste-umstellen': ['Dienste umstellen ändert das System und entscheidet der Mensch', 'Changing services alters the system and is for the person to decide'],
+};
+const GRUND_EINGEBAUT = new Map(STANDARD_REGELN.regeln.map((r) => [r.id, r.grund]));
+
+/** Der Grund eines Treffers, wie ihn Mensch und Modell lesen: im lokalen Einstieg neutral und zweisprachig, sonst der Wortlaut der Regel. */
+export function grundFuer(u, lokal = false) {
+  if (!lokal) return u.grund;
+  const paar = GRUND_LOKAL[u.regel];
+  if (paar && GRUND_EINGEBAUT.get(u.regel) === u.grund) return tx(paar[0], paar[1]);
+  if (u.regel === 'schreiben-ausserhalb') {
+    const ziel = /^Schreiben nach (.+) liegt außerhalb des Arbeitsbereichs$/.exec(String(u.grund ?? ''));
+    if (ziel) return tx(u.grund, `Writing to ${ziel[1]} is outside the workspace`);
+  }
+  return u.grund;
+}
+
+/**
+ * Text der Sperre, wie der alte `begruendung`, mit den Wegen des neuen Runners. `lokal`: im lokalen Einstieg (öffentlich) heißt
+ * der Mensch nicht Besitzer; Ginnys Runner behält seinen Wortlaut.
+ */
+export function begruendung(u, { lokal = false } = {}) {
+  if (lokal) {
+    const g = grundFuer(u, true);
+    if (u.aktion === 'freigabe') {
+      return tx(
+        `${g}. Zerstörend, braucht die Freigabe des Menschen: stelle das Vorhaben mit freigabe_bitten und beende deinen Zug. Der Aufruf bleibt gesperrt, bis ein Mensch ihn ausführt oder freigibt.`,
+        `${g}. Destructive, needs the person's approval: present it with freigabe_bitten and end your turn. The call stays blocked until a person runs or approves it.`,
+      );
+    }
+    return tx(`${g}. Nicht erlaubt.`, `${g}. Not allowed.`);
+  }
   if (u.aktion === 'freigabe') {
     return (
-      `${u.grund}. Zerstörend, braucht Besitzer' Freigabe: stelle das Vorhaben mit freigabe_bitten ` +
+      `${u.grund}. Zerstörend, braucht ${lokal ? 'die Freigabe des Menschen' : "Besitzer' Freigabe"}: stelle das Vorhaben mit freigabe_bitten ` +
       'und beende deinen Zug. Der Aufruf bleibt gesperrt, bis ein Mensch ihn ausführt oder freigibt.'
     );
   }
@@ -207,23 +275,36 @@ export function begruendung(u) {
 }
 
 /** Text des Hinweises (keine Sperre). */
-export function hinweisText(u) {
+export function hinweisText(u, { lokal = false } = {}) {
+  if (lokal) {
+    const g = grundFuer(u, true);
+    if (u.aktion === 'freigabe') {
+      return tx(
+        `Wache: ${g}. Das ist nur ein Hinweis; prüfe, ob es sich zurückholen lässt, sonst frage den Menschen (freigabe_bitten).`,
+        `Guard: ${g}. This is only a note; check whether it can be undone, otherwise ask the person (freigabe_bitten).`,
+      );
+    }
+    return tx(`Wache: ${g}. Das ist nur ein Hinweis, der Aufruf lief.`, `Guard: ${g}. This is only a note, the call ran.`);
+  }
   if (u.aktion === 'freigabe') {
-    return `Wache: ${u.grund}. Das ist nur ein Hinweis; prüfe, ob es sich zurückholen lässt, sonst frage Besitzer (freigabe_bitten).`;
+    return `Wache: ${u.grund}. Das ist nur ein Hinweis; prüfe, ob es sich zurückholen lässt, sonst frage ${lokal ? 'den Menschen' : 'Besitzer'} (freigabe_bitten).`;
   }
   return `Wache: ${u.grund}. Das ist nur ein Hinweis, der Aufruf lief.`;
 }
 
-/** Eingabe für die Regeln: `knoten_befehl` trägt den Befehl im Feld `befehl`. */
-function eingabeFuer(call) {
+/**
+ * Eingabe für die Regeln: `knoten_befehl` trägt den Befehl im Feld `befehl`. Im lokalen Einstieg gilt das auch für
+ * `hintergrund_starten` (derselbe Weg zur Shell, nur ohne zu warten); im vollen Runner bleibt das wie bisher (Befund F20).
+ */
+function eingabeFuer(call, lokal = false) {
   const a = call?.arguments && typeof call.arguments === 'object' ? call.arguments : {};
-  if (call?.name === 'knoten_befehl') return { ...a, command: a.command ?? a.befehl };
+  if (call?.name === 'knoten_befehl' || (lokal && call?.name === 'hintergrund_starten')) return { ...a, command: a.command ?? a.befehl };
   return a;
 }
 
-/** Werkzeugname für die Regeln: `knoten_befehl` wird wie bash geprüft. */
-function werkzeugFuer(call) {
-  return call?.name === 'knoten_befehl' ? 'bash' : String(call?.name ?? '');
+/** Werkzeugname für die Regeln: `knoten_befehl` (und lokal `hintergrund_starten`) wird wie bash geprüft. */
+function werkzeugFuer(call, lokal = false) {
+  return call?.name === 'knoten_befehl' || (lokal && call?.name === 'hintergrund_starten') ? 'bash' : String(call?.name ?? '');
 }
 
 function regelnLaden(env) {
@@ -245,7 +326,7 @@ function schreibbarErgaenzen(regeln, cfg, env) {
   return { ...regeln, schreibbar: [...new Set([...regeln.schreibbar, ...extra.map((p) => resolve(p))])] };
 }
 
-export function wacheHooks({ cfg, env = process.env, regeln: vorgegeben, cwdFuer } = {}) {
+export function wacheHooks({ cfg, env = process.env, regeln: vorgegeben, cwdFuer, harness = null } = {}) {
   let geladen;
   if (vorgegeben) geladen = { regeln: vorgegeben, fehler: null };
   else {
@@ -260,35 +341,65 @@ export function wacheHooks({ cfg, env = process.env, regeln: vorgegeben, cwdFuer
     return vomGespraech ?? cfg?.arbeitsbereiche?.standard?.pfad ?? process.cwd();
   };
 
+  const lokal = cfg?.pi_durable?.lokal === true;
+
   const pruefen = async (call, api) => {
     const cwd = await cwdVon(call, api);
-    return treffer(geladen.regeln, werkzeugFuer(call), eingabeFuer(call), cwd);
+    // Der Arbeitsordner der Sitzung (gewählter Ordner, sonst der Arbeitsbereich) ist schreibbar. Ohne das trug jedes write/edit
+    // in einem gewählten Ordner den Hinweis „außerhalb des Arbeitsbereichs“ (Mangel F2, 11.11.2026). Der Ordner kommt aus dem
+    // Gespräch (cwdFuer), bewusst nicht aus den Argumenten des Aufrufs: die könnte das Modell selbst setzen.
+    const sitzung = await Promise.resolve(cwdFuer?.(api?.conversationId)).catch(() => null);
+    const regeln = sitzung ? { ...geladen.regeln, schreibbar: [...geladen.regeln.schreibbar, resolve(sitzung)] } : geladen.regeln;
+    return treffer(regeln, werkzeugFuer(call, lokal), eingabeFuer(call, lokal), cwd);
   };
 
   const wache = hook(ToolTask, {
-    beforeTool: async (call, api) => {
+    beforeTool: async (call, api, context) => {
+      // Was der Mensch gefragt wird und worauf er wartet, entscheidet sich außerhalb des Fangs unten: eine Ablehnung ist
+      // kein Fehler der Prüfung.
+      let sperre = null;
       try {
         const alle = await pruefen(call, api);
-        const sperre = alle.find((u) => istSperre(u, werkzeugFuer(call)));
-        if (sperre) {
-          // Ein Shell-Befehl geht nach erteilter Freigabe durch; der Text sagt dem Agenten den Weg.
-          if (werkzeugFuer(call) === 'bash') {
-            const befehl = eingabeFuer(call).command;
-            if (await befehlFreigegeben(api, befehl)) return undefined;
-            return { block: `PERSONA-WACHE: ${sperre.grund}. ${freigabeHinweis(befehl)}` };
-          }
-          return { block: `PERSONA-WACHE: ${begruendung(sperre)}` };
-        }
+        sperre = alle.find((u) => istSperre(u, werkzeugFuer(call, lokal))) ?? null;
       } catch {
         /* Ein Fehler in der Prüfung sperrt nicht: nur Zerstörendes ist hart, und das ist hier nicht erkannt. */
+        return undefined;
       }
-      return undefined;
+      if (!sperre) return undefined;
+      // Ginnys Runner behält seinen Kopf; der lokale Einstieg (öffentlich) nennt keinen Namen.
+      const kopf = lokal ? tx('WACHE', 'GUARD') : 'PERSONA-WACHE';
+      // Ein Shell-Befehl geht nach erteilter Freigabe durch; der Text sagt dem Agenten den Weg.
+      if (werkzeugFuer(call, lokal) === 'bash') {
+        const befehl = eingabeFuer(call, lokal).command;
+        if (await befehlFreigegeben(api, befehl)) return undefined;
+        // Lokaler Einstieg: der Runner fragt den Menschen selbst und der Aufruf wartet; im Modus „umgehen“ fragt nichts,
+        // und eine Zustimmung kann für die Sitzung gelten (src/modus.js). Ginnys Runner sperrt wie bisher mit Hinweis.
+        if (lokal) {
+          const entschieden = await wacheLokal({ harness, api, context, grund: grundFuer(sperre, true), befehl, regel: `regel:${sperre.regel}` });
+          if (entschieden !== WACHE_OHNE_LAUF) return entschieden;
+        }
+        return { block: `${kopf}: ${grundFuer(sperre, lokal)}. ${freigabeHinweis(befehl)}` };
+      }
+      // Lokaler Einstieg: auch ein gesperrter Schreibzugriff (Datei mit Zugangsdaten) ist keine Sackgasse; der Mensch entscheidet.
+      if (lokal) {
+        const entschieden = await wacheLokal({
+          harness,
+          api,
+          context,
+          grund: grundFuer(sperre, true),
+          aktion: dateiAktion(call),
+          werkzeug: String(call?.name ?? ''),
+          regel: `regel:${sperre.regel}`,
+        });
+        if (entschieden !== WACHE_OHNE_LAUF) return entschieden;
+      }
+      return { block: `${kopf}: ${begruendung(sperre, { lokal })}` };
     },
     afterTool: async (call, result, api) => {
       let hinweise = [];
       try {
         const alle = await pruefen(call, api);
-        hinweise = alle.filter((u) => !istSperre(u, werkzeugFuer(call))).map((u) => ({ severity: 'warn', code: `wache:${u.regel}`, message: hinweisText(u) }));
+        hinweise = alle.filter((u) => !istSperre(u, werkzeugFuer(call, lokal))).map((u) => ({ severity: 'warn', code: `wache:${u.regel}`, message: hinweisText(u, { lokal }) }));
       } catch {
         /* ohne Prüfung kein Hinweis */
       }

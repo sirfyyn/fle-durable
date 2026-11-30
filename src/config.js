@@ -133,10 +133,64 @@ const LOKAL_PD_VORGABEN = {
   proactive: { enabled: false },
   egress: { enabled: false },
   arbeitsschleife: { an: false },
-  browser: { enabled: false },
+  // Der Browser ist lokal an, sobald es einen gibt (src/browser.js sucht ihn; ohne Browser fehlt das Werkzeug). Kleineres
+  // Fenster und früheres Schließen als im vollen Runner: er läuft auf dem Rechner des Menschen.
+  browser: { enabled: true, viewport: { width: 1280, height: 800 }, leerlauf_min: 5 },
   desktop: { enabled: false },
   gedaechtnis: { an: false },
+  // Stände vor jeder Dateiänderung und Zurückspulen (src/staende.js). `tage`: so lange bleiben die Stände eines Gesprächs
+  // liegen, in dem nichts mehr geändert wird; 0 räumt nie ab.
+  staende: { an: true, tage: 30 },
+  // Bilder und Dateien an einer Nachricht (src/anhaenge.js). `bildKante`: längste Kante des Bildes, das ans Modell geht;
+  // `tage` wie bei den Ständen. Ob das Modell Bilder sieht, sagt `model.bilder` (true, false) oder die Modellliste des Servers.
+  anhaenge: { an: true, tage: 30, bildKante: 1568 },
+  // Eine Nachricht mit Anhängen ist größer als Text: 28 MiB statt 2 MiB je Anfrage (der Runner hört lokal nur auf 127.0.0.1).
+  limits: { maxBodyBytes: 28 * 1024 * 1024 },
+  // Bremse gegen Werkzeug-Schleifen (src/schleifenwache.js). `gleich`: so oft darf derselbe Aufruf hintereinander laufen,
+  // wenn seine Wiederholung nie etwas ändert (Datei schreiben, Job starten …); `abfrage`: dasselbe für bash, Abfragen und
+  // fremde Werkzeuge; `abbruch`: nach so vielen Abweisungen hält der Runner den Zug an; `erholung`: so viele ausgeführte
+  // Aufrufe ohne Abweisung, und die Abweisungen zählen wieder von vorn.
+  schleifenwache: { an: true, gleich: 3, abfrage: 20, abbruch: 3, erholung: 20 },
 };
+
+/**
+ * Was der Runner für die Oberfläche anbietet, je Fähigkeit schaltbar: `pi_durable.oberflaeche.<name>` (true oder false). Ohne
+ * Angabe gilt, was vorher galt: an im lokalen Einstieg, aus im vollen Runner. So lässt sich am vollen Runner jede Fähigkeit
+ * einzeln einschalten und wieder ausschalten, ohne dass er sonst zum lokalen wird (Besitzer 12.11.2026: die Teile sollen an
+ * seinem Runner direkt funktionieren).
+ *
+ * Namen, die nichts am Modell ändern (nur Wege und Haken für die Oberfläche):
+ *   dateien   Punkt-Dateien in `/api/ordner`, Suche `GET /api/gespraech/<id>/dateien`
+ *   bilder    `GET /api/datei` mit `bild=1` und dem Ordner der Anhänge
+ *   staende   Stände vor `write`/`edit`, `GET …/staende`, `GET …/staende/diff`, `POST …/zurueck`
+ *   browser   `GET /api/browser`, `/api/browser/bild`, `POST /api/browser/aktion`
+ * Namen, die dem Agenten etwas dazugeben (Werkzeugliste und Systemtext ändern sich, jeweils am Ende angehängt):
+ *   aufgaben  Werkzeug `todo` und eine Zeile in den Werkzeugregeln; die Oberfläche zeigt die Liste als Tafel „Aufgaben“
+ *   suche     Werkzeuge `grep`, `find`, `ls` (src/dateisuche.js) und eine Zeile in den Werkzeugregeln
+ *   skills    Werkzeuge `skill_suchen`, `skill_lesen`, eine Zeile in den Werkzeugregeln und das Verzeichnis der Skills des
+ *             Arbeitsordners als letzter Abschnitt des Systemtexts (src/skills.js)
+ * Name, der ändert, wann der Runner einen Zug anhält:
+ *   schleifenwache  die Bremse gegen Werkzeug-Schleifen als erster Haken (src/schleifenwache.js, Grenzen in
+ *                   `pi_durable.schleifenwache`)
+ *   modellsuche  `GET /api/modelle` nennt dazu jedes Modell, das eine Quelle gerade anbietet (src/modellquellen.js: die
+ *             eingetragenen Provider, `pi_durable.modellquellen`, laufende Modellserver dieses Rechners); wählbar je Sitzung
+ *   git       eigener Arbeitsbaum je Sitzung (`arbeitsbaum: true` beim Anlegen), `GET …/git`, `POST …/git/commit`, `POST …/git/pr`
+ *             (src/arbeitsbaum.js)
+ *   wissen    `GET /api/wissen?q=`, `GET /api/wissen/lesen?adresse=`: Suche und Lesen über `wissen.suchen`/`wissen.lesen` am Hub
+ *             (src/wissen-weg.js), nur lesend; das Gedächtnis nur mit `gedaechtnis=1`
+ *   konnektoren  `GET /api/konnektoren` (Konten über `konten.uebersicht` am Hub, Fähigkeiten dieses Runners), `GET …/pruefen?anbieter=`
+ *             (`konten.pruefen`), src/konnektoren.js, nur lesend
+ *   betrieb   `GET /api/betrieb`: Modell, Hub und die Knoten des Clusters über `cluster.knoten` (src/betrieb.js), nur lesend
+ * Name, der dem Modell Bilder und Dateihinweise an der Nachricht des Menschen gibt:
+ *   anhaenge  Feld `anhaenge` an `POST …/nachricht` (Körper bis 28 MB), Ablage neben der Datenbank, `GET /api/anhaenge`;
+ *             ein Bild geht nur ans Modell, wenn es Bilder sieht (src/anhaenge.js `Bildsicht`)
+ * Noch ohne Schalter, nur im lokalen Einstieg: Modus je Sitzung (planen, fragen, umgehen).
+ */
+export function kann(cfg, name) {
+  const pd = cfg?.pi_durable ?? {};
+  const wert = pd.oberflaeche?.[name];
+  return typeof wert === 'boolean' ? wert : pd.lokal === true;
+}
 
 const tief = (a, b) => {
   if (Array.isArray(a) || Array.isArray(b)) return b === undefined ? a : b;
@@ -271,6 +325,30 @@ export function providerAufloesen(pd, modell, env = {}) {
 }
 
 /** Die Reihenfolge der Kette prüfen; Vorgabe nur Hausmodell. */
+/**
+ * Bahnen (ADR-209): je Klasse das Modell, auf das der Eingang ein Gespräch vor dem Zug stellt (`Runner.bahnEinstellen`).
+ *
+ * Was die Konfigurationsdatei nicht ausdrücklich nennt, folgt dem Modell: `max` zeigt auf `model.max`, `hintergrund` auf
+ * `model.default`, beide beim Provider des Modells. Die festen Namen aus den Vorgaben (`hausmodell`, `hausmodell-max`) gelten damit nur,
+ * solange das Modell auch so heißt. Vorher änderte `FYOS_MODELL_NAME` (lokaler Einstieg, FLE Durable, Installer) oder ein
+ * eigenes `pi_durable.model` nur das Modell; die Bahnen zeigten weiter auf Namen, die niemand angemeldet hatte, und jeder Zug
+ * aus dem Eingang endete still mit `no_model` (Befund 30.11.2026, test/bahnen-modellname.test.js).
+ *
+ * `eigene` ist `bahnen` aus der Datei: eine dort genannte Bahn bleibt, wie sie ist; `null` oder `false` schaltet alle Bahnen
+ * oder eine einzelne ab wie bisher (dann wählt die Kette, test/provider-kette-runner.test.js). `rest` trägt weitere Schlüssel
+ * aus den Vorgaben durch.
+ */
+export function bahnenAufloesen(eigene, modell, rest = {}) {
+  const aus = (w) => w === null || w === false;
+  if (aus(eigene)) return null;
+  const bahn = (art, modelId) => {
+    const e = eigene?.[art];
+    if (aus(e)) return null;
+    return { ...(e ?? {}), provider: text(e?.provider, modell.provider), modelId: text(e?.modelId, modelId) };
+  };
+  return { ...(rest ?? {}), max: bahn('max', modell.max), hintergrund: bahn('hintergrund', modell.default) };
+}
+
 export function ketteAufloesen(pd, map, modell, env = {}) {
   const ausEnv = text(env.FYOS_PROVIDER_KETTE);
   const roh = ausEnv ? ausEnv.split(',') : Array.isArray(pd.provider_kette) ? pd.provider_kette : [modell.provider];
@@ -410,6 +488,10 @@ export function konfigurationLaden(quelle = configPfad(), env = process.env) {
   if (e.FYOS_BRUECKE_FYOS) pd.bruecke_fyos = { ...(pd.bruecke_fyos ?? {}), modus: String(e.FYOS_BRUECKE_FYOS).trim() };
   // Modell-Wache: aus, schatten oder an (src/modellwache.js).
   if (e.FYOS_MODELLWACHE) pd.modellwache = { ...(pd.modellwache ?? {}), modus: String(e.FYOS_MODELLWACHE).trim() };
+  // Name am Hub (Kopf X-Hub-Caller, src/models.js hubAufrufer): Vorgabe `<agent>-runner`, `aus` sendet keinen.
+  if (e.FYOS_HUB_AUFRUFER !== undefined) pd.hub_aufrufer = String(e.FYOS_HUB_AUFRUFER).trim();
+  // Soll-Liste prüfen (src/soll.js): nur in Ginnys Unit an; Abweichungen machen die Ampel gelb.
+  if (e.FYOS_SOLL !== undefined) pd.soll = { ...(pd.soll ?? {}), an: wahr(e.FYOS_SOLL, false) };
 
   const brow = pd.browser ?? {};
   if (e.FYOS_BROWSER_ENABLED !== undefined) brow.enabled = wahr(e.FYOS_BROWSER_ENABLED, brow.enabled !== false);
@@ -441,9 +523,13 @@ export function konfigurationLaden(quelle = configPfad(), env = process.env) {
     provider: text(pd.model?.provider, 'hausmodell'),
     baseUrl: text(pd.model?.baseUrl, 'http://127.0.0.1:18421/v1').replace(/\/+$/, ''),
     apiKey: text(pd.model?.apiKey, 'lokal'),
+    // Zeitlimit einer Modellanfrage in Sekunden (30 bis 3600). Vorgabe wie bisher 180; im lokalen Einstieg 600, weil ein
+    // Modellserver mit Warteschlange oder ein großes Prompt länger braucht, bis die Antwort beginnt (Befund F16).
+    zeitlimitS: pd.model?.zeitlimitS === undefined || pd.model?.zeitlimitS === null ? (lokal ? 600 : 180) : ganz(pd.model.zeitlimitS, lokal ? 600 : 180, 30, 3600),
   };
   const providerMap = providerAufloesen(pd, modell, e);
   const providerKette = ketteAufloesen(pd, providerMap, modell, e);
+  const bahnen = bahnenAufloesen(datei.bahnen, modell, basis.bahnen);
   // Browser-Profil und Screenshots liegen außerhalb des Repos; relative Pfade
   // gelten ab dem Runner-Paketverzeichnis.
   pd.browser.userDataDir = pfadAufloesen(pd.browser.userDataDir);
@@ -452,6 +538,7 @@ export function konfigurationLaden(quelle = configPfad(), env = process.env) {
 
   return {
     ...basis,
+    bahnen,
     arbeitsbereiche,
     hub: text(basis.hub, lokal ? '' : VORGABEN.hub).replace(/\/+$/, ''),
     agent: text(basis.agent, 'persona'),

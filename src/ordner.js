@@ -106,15 +106,22 @@ export async function ordnerPruefen(wurzeln, roh) {
   return { normal: n, echt };
 }
 
+/** Versteckte Einträge, die auch mit `versteckt` nie in der Liste stehen: die Ablage von Git und Finder-Reste. */
+const VERSTECKT_NIE = new Set(['.git', '.DS_Store']);
+
 /**
  * Für `GET /api/ordner`. Ohne Pfad nur die Wurzeln. Mit Pfad: die Unterordner (ohne versteckte, ohne Links aus den Wurzeln
- * hinaus), alphabetisch, höchstens MAX_EINTRAEGE.
+ * hinaus), alphabetisch, höchstens MAX_EINTRAEGE. `opt.dateien`: dazu die Dateien; `opt.versteckt` (nur mit `dateien`):
+ * auch Einträge, deren Name mit einem Punkt beginnt, außer VERSTECKT_NIE und was die Sperrliste trifft.
  */
 export async function ordnerAuflisten(wurzeln, pfad, opt = {}) {
   if (pfad === undefined || pfad === null || pfad === '') {
     return { wurzeln, pfad: null, eintraege: [], erlaubt: wurzeln.length > 0 };
   }
   const mitDateien = opt.dateien === true;
+  // Versteckte Einträge nur zusammen mit der Dateiliste: dort greift die Sperrliste (`.ssh`, `.env` …). Die Ordnerwahl ohne
+  // `dateien` bleibt, wie sie ist.
+  const mitVersteckten = mitDateien && opt.versteckt === true;
   const sperre = opt.sperre ?? [];
   const { normal, echt } = await ordnerPruefen(wurzeln, pfad);
   const echteW = await echteWurzeln(wurzeln);
@@ -136,7 +143,7 @@ export async function ordnerAuflisten(wurzeln, pfad, opt = {}) {
   const namen = [];
   const dateiNamen = [];
   for (const d of rohe) {
-    if (d.name.startsWith('.')) continue;
+    if (d.name.startsWith('.') && (!mitVersteckten || VERSTECKT_NIE.has(d.name))) continue;
     if (mitDateien && nameGesperrt(d.name, sperre)) continue;
     if (d.isDirectory()) {
       namen.push(d.name);

@@ -25,25 +25,33 @@ class Response {
   }
 }
 
-function baue(netz) {
+function baue(netz, { scope = null } = {}) {
   const speicher = new Map();
   const handler = {};
+  const vorab = [];
   const caches = {
     open: async () => ({
       put: async (req, antwort) => void speicher.set(req.url, antwort),
-      addAll: async () => {},
+      addAll: async (liste) => void vorab.push(...liste),
     }),
-    match: async (req) => speicher.get(typeof req === 'string' ? `http://runner.test${req}` : req.url),
+    match: async (req) => speicher.get(typeof req === 'string' ? new URL(req, 'http://runner.test').href : req.url),
     keys: async () => [],
     delete: async () => true,
   };
   const self = {
     location: { origin: 'http://runner.test' },
+    ...(scope ? { registration: { scope } } : {}),
     addEventListener: (typ, fn) => void (handler[typ] = fn),
     skipWaiting: async () => {},
     clients: { claim: async () => {} },
   };
   vm.runInNewContext(QUELLE, { self, caches, Response, URL, fetch: async (req) => netz(req), Promise });
+  async function installieren() {
+    let warten;
+    handler.install({ waitUntil: (p) => void (warten = p) });
+    await warten;
+    return vorab;
+  }
   /** Ruft den fetch-Handler auf; `undefined`, wenn der Service Worker die Anfrage nicht übernimmt. */
   async function hole(pfad, optionen = {}) {
     const req = { url: `http://runner.test${pfad}`, method: 'GET', mode: 'no-cors', ...optionen };
@@ -54,8 +62,32 @@ function baue(netz) {
     await new Promise((r) => setImmediate(r)); // der Cache wird nebenher beschrieben
     return a;
   }
-  return { hole, speicher };
+  return { hole, speicher, installieren };
 }
+
+test('sw: an der Wurzel hält der Vorab-Cache die Dateien unter /', async () => {
+  const { installieren } = baue(async () => new Response('x'), { scope: 'http://runner.test/' });
+  const liste = await installieren();
+  assert.ok(liste.includes('http://runner.test/app.js'));
+  assert.ok(liste.includes('http://runner.test/'));
+});
+
+test('sw: hinter dem Proxy unter /agent/ gelten alle Pfade relativ zum Scope', async () => {
+  let online = true;
+  const { hole, installieren } = baue(
+    async () => {
+      if (!online) throw new Error('refused');
+      return new Response('inhalt');
+    },
+    { scope: 'http://runner.test/agent/' },
+  );
+  const liste = await installieren();
+  assert.ok(liste.every((a) => a.startsWith('http://runner.test/agent/')), `Vorab-Cache unter /agent/: ${liste.join(', ')}`);
+  assert.equal(await hole('/agent/api/gespraeche'), undefined, 'API unter der Basis läuft am Cache vorbei');
+  await hole('/agent/index.html');
+  online = false;
+  assert.equal((await hole('/agent/gespraech/7', { mode: 'navigate' })).text, 'inhalt', 'Navigation fällt auf /agent/index.html zurück');
+});
 
 test('sw: app.js kommt zuerst aus dem Netz, auch wenn eine alte Fassung im Cache liegt', async () => {
   let stand = 'alt';

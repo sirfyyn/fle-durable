@@ -48,12 +48,15 @@ function hubKoepfe() {
 }
 
 export class Hub {
-  constructor({ url, token = '', agentToken = '', agent = 'persona', timeoutMs = 20000 } = {}) {
+  constructor({ url, token = '', agentToken = '', agent = 'persona', aufrufer = '', timeoutMs = 20000 } = {}) {
     this.url = String(url ?? '').replace(/\/+$/, '');
     this.token = token || '';
     // Quellen-Token der Rolle `runner` für /hub/agent/melden und /hub/agent/eingang (Kopf X-Agent-Token).
     this.agentToken = agentToken || '';
     this.agent = agent;
+    // Eigener Name am Hub (Kopf X-Hub-Caller): der Hub führt Protokoll, Antwortbudget und Fläche je Aufrufer. Nur der lokale
+    // Einstieg setzt ihn (Besitzer 11.11.2026, Nr. 1046: eigener Zugang); Ginnys Runner meldet sich wie bisher.
+    this.aufrufer = aufrufer || '';
     this.timeoutMs = timeoutMs;
     this.koepfe = hubKoepfe();
     this._scope = new Map();
@@ -66,12 +69,13 @@ export class Hub {
 
   kopf(extra = {}, pfad = '') {
     const h = { Accept: 'application/json', ...this.koepfe, ...extra };
+    if (this.aufrufer && !h['X-Hub-Caller']) h['X-Hub-Caller'] = this.aufrufer;
     if (this.token) h.Authorization = `Bearer ${this.token}`;
     if (this.agentToken && String(pfad).startsWith('/hub/agent/')) h['X-Agent-Token'] = this.agentToken;
     return h;
   }
 
-  async _fetch(pfad, { method = 'GET', body, timeoutMs, signal } = {}) {
+  async _fetch(pfad, { method = 'GET', body, timeoutMs, signal, kopf: extra = null } = {}) {
     if (!this.konfiguriert) throw new HubFehler('Kein Hub konfiguriert', { art: 'nicht_konfiguriert' });
     const steuerung = new AbortController();
     const timer = setTimeout(() => steuerung.abort(new Error('Hub-Zeitüberschreitung')), timeoutMs ?? this.timeoutMs);
@@ -80,7 +84,7 @@ export class Hub {
     try {
       const antwort = await fetch(this.url + pfad, {
         method,
-        headers: this.kopf(body === undefined ? {} : { 'Content-Type': 'application/json' }, pfad),
+        headers: this.kopf({ ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(extra ?? {}) }, pfad),
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: steuerung.signal,
       });
@@ -151,13 +155,17 @@ export class Hub {
    * docs/current/MCP-TASKS.md). Ist das Werkzeug Task-fähig, kommt statt des Ergebnisses eine Aufgabe zurück:
    * `{ok: true, aufgabe: {taskId, status, ttlMs, pollIntervalMs, …}}`; sonst wie gewohnt das Ergebnis. Ohne `aufgabe`
    * kann der Hub nie eine Aufgabe liefern.
+   *
+   * `kopf`: zusätzliche Kopfzeilen für diesen einen Aufruf, z. B. `{'X-Hub-Caller': 'persona-vorab', 'X-Hub-Art': 'abfrage'}` für den
+   * Vorabruf (wissenvorab.js); ein eigener `X-Hub-Caller` gewinnt gegen den des Clients.
    */
-  async aufrufen(tool, argumente = {}, { ansicht = 'kurz', signal, timeoutMs, aufgabe = false } = {}) {
+  async aufrufen(tool, argumente = {}, { ansicht = 'kurz', signal, timeoutMs, aufgabe = false, kopf = null } = {}) {
     const daten = await this._fetch('/hub/call', {
       method: 'POST',
       body: { tool, arguments: argumente ?? {}, ...(ansicht ? { ansicht } : {}), ...(aufgabe ? { aufgabe: true } : {}) },
       timeoutMs,
       signal,
+      kopf,
     });
     if (!daten || typeof daten !== 'object') {
       return { ok: false, fehler: 'Hub lieferte keine Antwort', roh: daten };

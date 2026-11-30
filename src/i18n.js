@@ -3,7 +3,7 @@
  *
  * The default is German (`de`), so an existing installation keeps its texts unchanged. The public image and the local mode
  * set `en`. The language is process-wide: a runner process serves one configuration. `spracheSetzen` is called once at
- * start (index.js, lokal.js) and by tests.
+ * start (index.js, durable.js) and by tests.
  *
  * Two helpers:
  * - `tx(de, en)` picks the text for the current language (inline pairs, used for prompts, tool descriptions, messages).

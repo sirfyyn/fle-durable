@@ -143,6 +143,7 @@ test('expected_status: the first valid answer wins, the second gets a conflict',
 test('hand-over: a closing note that hands work on becomes an approval question, quoting the words', () => {
   assert.equal(handsOver('Alles erledigt und gemessen.', [OWNER]), null);
   assert.equal(handsOver('maximal 5 Minuten, offenbar stabil', [OWNER]), null);
+  // der Name aus OWNER, nicht wörtlich: der Abzug FLE Durable benennt wörtliche Namen neutral, dann träfe der Satz den Besitzer nicht mehr
   assert.equal(handsOver(`${OWNER} muss das entscheiden`, [OWNER]).kind, 'verweis');
   assert.equal(handsOver('Nächster Schritt: bauen', [OWNER]).kind, 'folgearbeit');
   assert.equal(handsOver('next step is to deploy', []).quote, 'next step');

@@ -7,7 +7,7 @@
  * Provider aus der Konfiguration (Hausmodell 262144 / 16384, Ersatzdenker 65536 / 4096).
  */
 import { modelleErzeugen as createModels, openaiStrom, providerErzeugen as createProvider } from './lauf/index.js';
-import { praefixHuelle } from './praefix.js';
+import { denkBudgetAusKonfig, praefixHuelle } from './praefix.js';
 import { fehlerArt, kettenProvider } from './provider-kette.js';
 
 const KOSTEN = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -30,6 +30,7 @@ function rheaBeschreibung(cfg) {
  */
 export function modellDefinition(cfg, id, name, provider = null) {
   const p = provider ?? kettenProvider(cfg)[0] ?? rheaBeschreibung(cfg);
+  const aufrufer = lokalerAufrufer(cfg);
   return {
     id,
     name,
@@ -41,7 +42,36 @@ export function modellDefinition(cfg, id, name, provider = null) {
     contextWindow: p.contextWindow ?? 262144,
     maxTokens: p.maxTokens ?? 16384,
     reasoning: false,
+    ...(aufrufer ? { headers: { 'X-Aufrufer': aufrufer } } : {}),
   };
+}
+
+/**
+ * Der Name, mit dem sich der lokale Einstieg dem Modellserver nennt (Kopf `X-Aufrufer`, den ein Tor wie hausmodell_tor.py zuerst
+ * liest). Ohne ihn liefen seine Anfragen dort unter demselben Namen wie Ginnys Runner (dem User-Agent von pi-ai) und waren im
+ * Mitschnitt nicht zu trennen (Mangel F8, 11.11.2026). Vorgabe `agent-lokal`, einstellbar mit `pi_durable.aufrufer`; bewusst
+ * nicht der Rechnername, weil der Kopf an jeden eingetragenen Modellserver geht. Ginnys Runner (lokal aus) sendet ihn nicht.
+ */
+export function lokalerAufrufer(cfg) {
+  if (cfg?.pi_durable?.lokal !== true) return null;
+  const roh = typeof cfg.pi_durable.aufrufer === 'string' ? cfg.pi_durable.aufrufer : '';
+  return roh.replace(/[^\x21-\x7e]/g, '').slice(0, 60) || 'agent-lokal';
+}
+
+/**
+ * Der Name, mit dem sich der Runner am Hub nennt (Kopf `X-Hub-Caller`, nicht der Modellserver). Lokal wie `lokalerAufrufer`; sonst
+ * `<agent>-runner` (13.11.2026, Nr. 1109). Vorher sandte Ginnys Runner keinen Kopf, seine Aufrufe standen im Audit-Log unter `rest:node`,
+ * zusammen mit anderen Node-Diensten, und ließen sich nicht zählen. Der Hub nutzt den Namen außerdem für Ansichten, die Fläche im Livestrom
+ * (`persona` statt `dienste`) und als Besitzer von Hub-Aufgaben: Aufgaben, die beim Wechsel noch laufen, meldet aufgaben.js einmal als verloren.
+ * `pi_durable.hub_aufrufer` setzt einen eigenen Namen; `''` oder `aus` (Umgebung `FYOS_HUB_AUFRUFER=aus`) sendet wieder keinen Kopf.
+ */
+export function hubAufrufer(cfg) {
+  const lokal = lokalerAufrufer(cfg);
+  if (lokal) return lokal;
+  const roh = cfg?.pi_durable?.hub_aufrufer;
+  if (roh === '' || roh === 'aus') return '';
+  const name = typeof roh === 'string' && roh ? roh : `${cfg?.agent || 'persona'}-runner`;
+  return name.replace(/[^\x21-\x7e]/g, '').slice(0, 60);
 }
 
 /**
@@ -108,12 +138,40 @@ export function rheaModelle(cfg, { kette = null, basis = openaiStrom } = {}) {
         ].filter((m, i, alle) => alle.findIndex((x) => x.id === m.id) === i),
         api: {
           // Fester Systemkopf: Abschnittsänderungen gehen an ihre Stelle im Gespräch statt an den Anfang (praefix.js).
-          'openai-completions': praefixHuelle(roh),
+          // Denkbudget je Aufrufer: `sprache.agent.denken: false` lässt das Sprachgespräch ohne Denken antworten.
+          'openai-completions': praefixHuelle(roh, { denkBudget: denkBudgetAusKonfig(cfg) }),
         },
       }),
     );
   }
   return models;
+}
+
+/**
+ * Ein Provider für eine dynamisch gefundene Quelle (src/modellquellen.js), zur Laufzeit mit `models.setProvider` angemeldet.
+ * `modelle`: [{ modelId, contextWindow }]. Antwortgrenze je Modell: ein Viertel des Fensters, höchstens 8192.
+ */
+export function quellProvider(cfg, { name, titel, baseUrl, apiKey, modelle }, { basis = openaiStrom } = {}) {
+  const defs = modelle.map((m) => {
+    const fenster = Number.isFinite(m.contextWindow) && m.contextWindow > 0 ? m.contextWindow : 32768;
+    return modellDefinition(cfg, m.modelId, `${m.modelId} · ${titel}`, { name, baseUrl, contextWindow: fenster, maxTokens: Math.min(8192, Math.max(512, Math.floor(fenster / 4))) });
+  });
+  return createProvider({
+    id: name,
+    name: titel,
+    baseUrl,
+    auth: {
+      apiKey: {
+        name: `${titel} (gefunden)`,
+        async resolve() {
+          // llama-server und Ollama prüfen keinen Schlüssel; pi-ai braucht trotzdem einen
+          return { auth: { apiKey: apiKey || 'lokal' }, source: 'konfiguration' };
+        },
+      },
+    },
+    models: defs,
+    api: { 'openai-completions': praefixHuelle(basis) },
+  });
 }
 
 /** Der pi-durable ModelRef für eine Bahn. */
