@@ -269,11 +269,20 @@ function schluesselLesen(beschreibung, vorgabe) {
  * Die Provider der Kette in eine Form bringen: Name -> { name, anzeige, baseUrl, apiKey, modelId, maxModelId,
  * contextWindow, maxTokens, sperrtSpielmodus, gesundheitUrl }. Hausmodell ist immer dabei (aus `model`); weitere Provider nur,
  * wenn sie beschrieben sind. Ein Name in `provider_kette` ohne Beschreibung ist ein Konfigurationsfehler.
+ *
+ * `dateiModell`: der Abschnitt `model` auf oberster Ebene der Konfigurationsdatei, nur im lokalen Einstieg. So schreibt FLE Link
+ * das Fenster und die längste Antwort des geladenen Modells ({ "model": { "contextWindow", "maxTokens" } }), und so nennt es die
+ * README von FLE Durable. Bis 30.11.2026 las das niemand: der Agent rechnete bei jedem Modell mit 262.144 und 16.384. Was
+ * `pi_durable.provider.hausmodell` selbst nennt, geht vor.
  */
-export function providerAufloesen(pd, modell, env = {}) {
+export function providerAufloesen(pd, modell, env = {}, dateiModell = null) {
   const roh = pd.provider && typeof pd.provider === 'object' && !Array.isArray(pd.provider) ? pd.provider : {};
   const map = {};
-  const hausmodell = roh.hausmodell ?? {};
+  const ausDatei = {};
+  for (const feld of ['contextWindow', 'maxTokens']) {
+    if (dateiModell && typeof dateiModell === 'object' && Number.isFinite(Number(dateiModell[feld])) && Number(dateiModell[feld]) > 0) ausDatei[feld] = dateiModell[feld];
+  }
+  const hausmodell = { ...ausDatei, ...(roh.hausmodell ?? {}) };
   map[modell.provider] = {
     name: modell.provider,
     anzeige: text(hausmodell.name, 'Hausmodell (Hauptserver)'),
@@ -527,7 +536,7 @@ export function konfigurationLaden(quelle = configPfad(), env = process.env) {
     // Modellserver mit Warteschlange oder ein großes Prompt länger braucht, bis die Antwort beginnt (Befund F16).
     zeitlimitS: pd.model?.zeitlimitS === undefined || pd.model?.zeitlimitS === null ? (lokal ? 600 : 180) : ganz(pd.model.zeitlimitS, lokal ? 600 : 180, 30, 3600),
   };
-  const providerMap = providerAufloesen(pd, modell, e);
+  const providerMap = providerAufloesen(pd, modell, e, lokal ? datei.model : null);
   const providerKette = ketteAufloesen(pd, providerMap, modell, e);
   const bahnen = bahnenAufloesen(datei.bahnen, modell, basis.bahnen);
   // Browser-Profil und Screenshots liegen außerhalb des Repos; relative Pfade
