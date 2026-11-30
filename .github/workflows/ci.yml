@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
+        # on a pull request: the branch's own commits, not the merge commit GitHub makes for the run (it is not part of the history)
+        with: { fetch-depth: 0, ref: '${{ github.event.pull_request.head.sha || github.sha }}' }
       - run: python3 tools/sauber.py .
       - run: python3 tools/sauber.py --historie .

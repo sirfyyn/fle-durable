@@ -2,7 +2,7 @@
  * The runner's own event bus (src/platform/bus.js): durable, idempotent, no self-promotion to the owner class, cursors, long-poll,
  * and the hand-over into the agent's queue.
  */
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,6 +16,11 @@ const fresh = () => {
   const store = new PlatformStore(':memory:');
   return { store, bus: new Bus({ store }) };
 };
+// bus.wait() waits on an unref timer (in service the server keeps the loop awake). Without this grip Node 22 empties the event
+// loop in the middle of the wait test and cancels the rest of this file; Node 24 and 26 do not (CI of FLE Durable, Node 22.19,
+// 2026-11-30). Same grip as in unteragent.test.js.
+const awake = setInterval(() => {}, 1000);
+after(() => clearInterval(awake));
 
 test('publish: rising seq, stored fields, control characters removed', () => {
   const { bus } = fresh();
