@@ -19,7 +19,7 @@ export class WissenFehler extends Error {
 }
 
 /** Gruppen ohne Angabe: die Vorgabe des Hubs; mit Gedächtnis: dieselben plus `gedaechtnis` (Erinnerungen nur auf Wunsch). */
-const MIT_GEDAECHTNIS = ['wissen', 'wiki', 'extern', 'faehigkeiten', 'dokumente', 'ablage', 'gedaechtnis'];
+const MIT_GEDAECHTNIS = ['wissen', 'wiki', 'extern', 'faehigkeiten', 'dokumente', 'ablage', 'entscheidungen', 'gedaechtnis'];
 
 /** Antwort von `wissen.suchen` auf das, was die Tafel zeigt. */
 export function trefferSicht(ergebnis) {

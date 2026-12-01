@@ -94,6 +94,12 @@ const PD_VORGABEN = {
     anlegen: true,
     deckel: { fakten: 1000, text_zeichen: 600, treffer: 10, prompt_zeilen: 12, prompt_zeichen: 3000, pflege: 200 },
   },
+  // Besitzer' Entscheidungsbuch als fester Abschnitt im Kopf (src/persona/entscheidungsbuch.js, Nr. 1463). Aus, bis die Umgebung es
+  // einschaltet (FYOS_ENTSCHEIDUNGSBUCH=1, auf Hauptserver in fyos-pi-durable.service).
+  entscheidungsbuch: { an: false, erneuern_ms: 6 * 3600 * 1000 },
+  // Kontextbuch mit allen Sitzungen teilen (src/persona/kontext.js → wissen.arbeitsstand_schreiben, Nr. 1466). Aus, bis die
+  // Umgebung es einschaltet (FYOS_ARBEITSSTAND=1). `ort`: wo dieser Runner läuft (hauptserver, mac …).
+  arbeitsstand: { teilen: false, ort: 'hauptserver' },
   browser: {
     enabled: true,
     headless: true,
@@ -493,6 +499,14 @@ export function konfigurationLaden(quelle = configPfad(), env = process.env) {
   if (e.FYOS_KARTEN !== undefined) pd.karten = { ...(pd.karten ?? {}), an: wahr(e.FYOS_KARTEN, false) };
   // Wissen-Vorabruf: aus, schatten oder an (src/wissenvorab.js).
   if (e.FYOS_WISSEN_VORAB) pd.wissenvorab = { ...(pd.wissenvorab ?? {}), modus: String(e.FYOS_WISSEN_VORAB).trim() };
+  // Kontextbuch teilen (src/persona/kontext.js): 1 an, 0 aus.
+  if (e.FYOS_ARBEITSSTAND !== undefined) {
+    pd.arbeitsstand = { ...(pd.arbeitsstand ?? {}), teilen: wahr(e.FYOS_ARBEITSSTAND, pd.arbeitsstand?.teilen === true) };
+  }
+  // Entscheidungsbuch im Kopf (src/persona/entscheidungsbuch.js): 1 an, 0 aus.
+  if (e.FYOS_ENTSCHEIDUNGSBUCH !== undefined) {
+    pd.entscheidungsbuch = { ...(pd.entscheidungsbuch ?? {}), an: wahr(e.FYOS_ENTSCHEIDUNGSBUCH, pd.entscheidungsbuch?.an === true) };
+  }
   // Brücke zum Hub: aus oder schatten (src/platform/bridge-fyos.js).
   if (e.FYOS_BRUECKE_FYOS) pd.bruecke_fyos = { ...(pd.bruecke_fyos ?? {}), modus: String(e.FYOS_BRUECKE_FYOS).trim() };
   // Modell-Wache: aus, schatten oder an (src/modellwache.js).

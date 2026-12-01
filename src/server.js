@@ -380,7 +380,8 @@ function routeSitzung({ req, res, cfg, codes }) {
  *   POST   /api/agenda               {kind, text, title?, at?|in_minutes?|time?, days?, every_min?, priority?}  (planned by the owner)
  *   DELETE /api/agenda/<id>
  *   POST   /api/agenda/<id>/pause    {paused}
- *   POST   /api/events               {text, id?, von?, bezug?}: a webhook event into the durable queue (always background class)
+ *   POST   /api/events               {text, id?, von?, bezug?}: a webhook event into the durable queue (always background class);
+ *                                    `from` counts as `von` (FLE Link's Agent page shows the webhook with `from`)
  *   GET    /api/queue                what waits for the agent
  */
 async function routeEreignisse({ req, res, pfad, methode, runner, grenze, ingress }) {
@@ -396,7 +397,7 @@ async function routeEreignisse({ req, res, pfad, methode, runner, grenze, ingres
       id: `webhook:${id}`,
       text: text.slice(0, 8000),
       quelle: 'webhook',
-      von: String(b.von ?? 'webhook').trim().slice(0, 64) || 'webhook',
+      von: String(b.von ?? b.from ?? 'webhook').trim().slice(0, 64) || 'webhook',
       bezug: b.bezug ? String(b.bezug).slice(0, 120) : null,
     });
     json(res, neu ? 202 : 200, { ok: true, id: `webhook:${id}`, queued: neu });

@@ -15,7 +15,7 @@ test('ginnyErweiterung liefert Abschnitte, Hooks und Werkzeuge und lässt sich i
   const teile = ginnyErweiterung({ cfg, hub: {}, runner: undefined, env: { FYOS_KONTEXT_DIR: join(dir, 'k') } });
   assert.deepEqual(Object.keys(teile).sort(), ['hooks', 'sections', 'tools']);
   assert.deepEqual(teile.sections.map((s) => s.key), ['persona-regelwerk',
-    'persona-regelwerk-durable', 'kontextbuch', 'repo_regeln']);
+    'persona-regelwerk-durable', 'entscheidungsbuch', 'kontextbuch', 'repo_regeln']);
   assert.deepEqual(
     teile.tools.map((t) => t.name).sort(),
     ['bereich', 'persona_bericht', 'kontextbuch_lesen', 'kontextbuch_schreiben', 'matrix_senden'].sort(),

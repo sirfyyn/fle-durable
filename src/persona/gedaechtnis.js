@@ -372,7 +372,8 @@ export class Gedaechtnis {
     const rest = aktiv.length - zeilen.length;
     return [
       'Dein Gedächtnis (Fakten und Lektionen mit Quelle; überlebt jedes Gespräch). einsicht gilt, feldnotiz ist nur ein Hinweis.',
-      'Suche mit gedaechtnis_suchen, bevor du aus dem Kopf antwortest; merke mit gedaechtnis_merken (nur mit Quelle, keine Geheimnisse);',
+      'Suche mit gedaechtnis_suchen, bevor du aus dem Kopf oder über Früheres antwortest (was war, was Besitzer gesagt hat, ein Vorgang);',
+      'merke mit gedaechtnis_merken (nur mit Quelle, keine Geheimnisse); Besitzer\' Korrektur als art lektion, sie landet dann auch in der Ablage;',
       'Veraltetes oder Widerlegtes mit gedaechtnis_abloesen markieren, nie stillschweigend übergehen.',
       zeilen.length ? zeilen.join('\n') : '(noch leer)',
       ...(rest > 0 ? [`… und ${rest} weitere; gedaechtnis_suchen findet sie.`] : []),
@@ -532,7 +533,41 @@ export function gedaechtnisSektionen(g) {
   return [section('gedaechtnis', () => g.indexText())];
 }
 
-export function gedaechtnisWerkzeuge(g) {
+/**
+ * Die Angaben für `wissen.ablegen`, mit denen eine Lektion in die gemeinsame Ablage gespiegelt wird (Besitzer 01.12.2026, Nr. 1463, N4):
+ * ein Weg für Lektionen. Persona merkt mit `gedaechtnis_merken art: lektion`; Claude, Codex und die Wissenssuche finden sie in der
+ * Gruppe `ablage`. Gleicher Text am gleichen Tag ergibt dieselbe Adresse (Wiederholen überschreibt, legt nichts doppelt an).
+ */
+export function lektionAblage({ id, text: t, quelle, reife }) {
+  const ablage = {
+    titel: `Lektion: ${kurz(String(t).replace(/\s+/g, ' '), 90)}`,
+    text: `${t}\n\nQuelle: ${quelle}\nGedächtnis: ${id} (Persona, gedaechtnis_merken)`,
+    autor: 'persona',
+    quelle: `gedaechtnis_merken ${id}`,
+    tags: ['lektion', 'gedaechtnis'],
+    reife: reife === 'einsicht' ? 'einsicht' : 'feldnotiz',
+  };
+  if (ablage.reife === 'einsicht') ablage.beleg = `Besitzer hat es ausdrücklich bestätigt (Quelle: ${quelle}); Gedächtniseintrag ${id}, Entscheid in seinem Gespräch.`;
+  return ablage;
+}
+
+/** Spiegelt eine Lektion in die Ablage. Scheitert das, bleibt die Lektion im Gedächtnis; das Ergebnis sagt es. */
+async function lektionSpiegeln(hub, f) {
+  if (!hub || typeof hub.aufrufen !== 'function') return { ablage: 'aus' };
+  try {
+    const a = await hub.aufrufen('wissen.ablegen', lektionAblage(f), {
+      ansicht: 'voll',
+      timeoutMs: 15000,
+      kopf: { 'X-Hub-Caller': 'persona-runner', 'X-Hub-Art': 'schreiben' },
+    });
+    if (a?.ok === false) return { ablage: 'offen', ablage_fehler: kurz(a?.error ?? a?.fehler ?? 'abgewiesen', 200) };
+    return { ablage: 'ok', ablage_adresse: a?.result?.adresse ?? null };
+  } catch (e) {
+    return { ablage: 'offen', ablage_fehler: kurz(e?.message ?? String(e), 200) };
+  }
+}
+
+export function gedaechtnisWerkzeuge(g, { hub } = {}) {
   if (!g?.an || g.schatten) return [];
   const suchen = defineTool({
     name: 'gedaechtnis_suchen',
@@ -564,7 +599,8 @@ export function gedaechtnisWerkzeuge(g) {
     description:
       'Merkt einen Fakt oder eine Lektion dauerhaft. Pflicht: Quelle (Eintrags-ID, Pfad, Link oder „Besitzer, <Datum>“). Keine Geheimnisse. ' +
       'Derselbe Text bestätigt den vorhandenen Eintrag; ein sehr ähnlicher wird nicht doppelt angelegt (dann ablösen oder trotzdem=true). ' +
-      'reife=einsicht nur mit max_bestaetigt=true (Besitzer hat es ausdrücklich bestätigt); sonst feldnotiz. Lektion = Besitzer\' Korrektur.',
+      'reife=einsicht nur mit max_bestaetigt=true (Besitzer hat es ausdrücklich bestätigt); sonst feldnotiz. Lektion = Besitzer\' Korrektur; ' +
+      'eine Lektion landet zugleich in der gemeinsamen Ablage (wissen.ablegen), ein eigenes Ablegen ist dann nicht nötig.',
     parameters: Type.Object({
       text: Type.String({ minLength: 8, maxLength: 1000 }),
       quelle: Type.String({ minLength: 2, maxLength: 200 }),
@@ -579,7 +615,11 @@ export function gedaechtnisWerkzeuge(g) {
       const r = await g.merken(p ?? {});
       if (!r.ok) return text(`Nicht gemerkt. ${r.grund}`, r);
       const stand = r.index === 'ok' ? 'im Index' : `nur in der Datei (Index offen: ${r.fehler})`;
-      return text(`${r.dublette ? 'Bestätigt (gab es schon)' : 'Gemerkt'}: ${r.id} [${r.reife}], ${stand}.${r.hinweis ? ` ${r.hinweis}` : ''}`, r);
+      // Lektionen auch in die Ablage: neu gemerkt, oder von Besitzer bestätigt (Aufstieg zu einsicht).
+      const lektion = (p?.art ?? 'fakt') === 'lektion' && (r.neu || (r.reife === 'einsicht' && p?.max_bestaetigt));
+      const sp = lektion ? await lektionSpiegeln(hub, { id: r.id, text: String(p.text).trim(), quelle: String(p.quelle).trim(), reife: r.reife }) : null;
+      const ablage = !sp || sp.ablage === 'aus' ? '' : sp.ablage === 'ok' ? ` Ablage: ${sp.ablage_adresse ?? 'ok'}.` : ` Ablage offen (${sp.ablage_fehler}); später mit wissen.ablegen nachholen.`;
+      return text(`${r.dublette ? 'Bestätigt (gab es schon)' : 'Gemerkt'}: ${r.id} [${r.reife}], ${stand}.${ablage}${r.hinweis ? ` ${r.hinweis}` : ''}`, { ...r, ...(sp ?? {}) });
     },
   });
 

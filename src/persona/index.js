@@ -10,6 +10,7 @@
  */
 import { abschnitt as section } from '../lauf/index.js';
 import { berichtWerkzeuge } from './bericht.js';
+import { entscheidungsbuchAbschnitt } from './entscheidungsbuch.js';
 import { gedaechtnisSektionen, gedaechtnisWerkzeuge } from './gedaechtnis.js';
 import { geheimnisWacheHooks } from './geheimnis-wache.js';
 import { kontextSektionen, kontextWerkzeuge } from './kontext.js';
@@ -55,15 +56,30 @@ export function ginnyErweiterung({ cfg, hub: _hub, runner, env = process.env, fe
   const maya = mayaBeitrag();
 
   return {
-    sections: [regelwerk, zusatz, ...kontextSektionen({ cfg, env }), ...gedaechtnisSektionen(gedaechtnis), ...maya.sections],
+    // Besitzer' Entscheidungsbuch als fester Abschnitt nach dem Regelwerk (Nr. 1463, N3): alle 6 h erneuert, sonst unverändert.
+    sections: [
+      regelwerk,
+      zusatz,
+      entscheidungsbuchAbschnitt({ hub: _hub, cfg }),
+      ...kontextSektionen({ cfg, env }),
+      ...gedaechtnisSektionen(gedaechtnis),
+      ...maya.sections,
+    ],
     // Redaktion (schwärzt Ausgaben), Geheimnis-Wache (keine Secret-Werte in Ausgangstexten), Wache (Zerstörendes).
     // `harness` braucht die Wache nur im lokalen Einstieg: dort fragt sie den Menschen selbst (src/rueckfrage.js).
     hooks: [...redaktionHooks(), ...geheimnisWacheHooks(), ...wacheHooks({ cfg, env, cwdFuer: cwd, harness }), ...maya.hooks],
     tools: [
       ...berichtWerkzeuge({ env }),
       ...matrixWerkzeuge({ env, ...(holen ? { fetch: holen } : {}) }),
-      ...kontextWerkzeuge({ env }),
-      ...gedaechtnisWerkzeuge(gedaechtnis),
+      // Kontextbuch mit allen teilen (Nr. 1466), wenn pi_durable.arbeitsstand.teilen (FYOS_ARBEITSSTAND=1)
+      ...kontextWerkzeuge({
+        env,
+        hub: _hub,
+        teilen: cfg?.pi_durable?.arbeitsstand?.teilen === true,
+        agent: cfg?.agent || 'persona',
+        ort: cfg?.pi_durable?.arbeitsstand?.ort || 'hauptserver',
+      }),
+      ...gedaechtnisWerkzeuge(gedaechtnis, { hub: _hub }),
       ...maya.tools,
     ],
   };

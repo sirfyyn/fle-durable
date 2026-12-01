@@ -156,9 +156,32 @@ export function kontextSektionen({ cfg, env = process.env } = {}) {
   return [kontextbuch, repo];
 }
 
-export function kontextWerkzeuge({ env = process.env } = {}) {
+/**
+ * Teilt ein Kontextbuch mit allen Sitzungen und Agenten (Besitzer 01.12.2026, Nr. 1466: „alle sitzungen und jeder agent … sollte
+ * von allem bescheid wissen nur so kann persona für dich einspringen“): `wissen.arbeitsstand_schreiben`. Scheitert es, bleibt
+ * das Buch trotzdem gespeichert; das Ergebnis sagt es.
+ */
+async function buchTeilen(hub, { agent, sitzung, text: t, ort }) {
+  try {
+    const a = await hub.aufrufen('wissen.arbeitsstand_schreiben', { agent, sitzung, text: t, ort }, {
+      ansicht: 'kurz',
+      timeoutMs: 20_000,
+      kopf: { 'X-Hub-Caller': `${agent}-runner`, 'X-Hub-Art': 'schreiben' },
+    });
+    return a?.ok === false ? `geteilt: nein (${String(a?.fehler ?? 'abgewiesen').slice(0, 160)})` : 'geteilt';
+  } catch (f) {
+    return `geteilt: nein (${String(f?.message ?? f).slice(0, 160)})`;
+  }
+}
+
+/**
+ * @param {{ env?: object, hub?: { aufrufen: Function }, teilen?: boolean, agent?: string, ort?: string }} opts
+ *   `teilen` (Schalter `pi_durable.arbeitsstand.teilen`, FYOS_ARBEITSSTAND=1): das Kontextbuch nach jedem Schreiben teilen.
+ */
+export function kontextWerkzeuge({ env = process.env, hub = null, teilen = false, agent = 'persona', ort = 'hauptserver' } = {}) {
   const ablage = env.FYOS_KONTEXT_DIR || ABLAGE_VORGABE;
   const buchPfad = (id) => join(ablage, `${id}.md`);
+  const darfTeilen = teilen && typeof hub?.aufrufen === 'function';
 
   // Arbeitsbereich wechseln als Werkzeug: dünne Hülle um den Befehl `bereich`, damit dieselbe Logik gilt wie in der
   // Shell (Liste aus der Runner-Konfiguration, Warnung vor Nicht-Committetem, Merker ~/bereich-aktuell).
@@ -208,7 +231,8 @@ export function kontextWerkzeuge({ env = process.env } = {}) {
     name: 'kontextbuch_schreiben',
     description:
       `Ersetzt dein Kontextbuch dieses Gesprächs durch den übergebenen Markdown-Text (höchstens ${BUCH_MAX} Zeichen). Schreibe den ` +
-      'ganzen Stand neu, nicht nur das Neue: Auftrag, Stand, Offenes, Fallen, wichtige Pfade und Kommandos. Keine Geheimnisse hineinschreiben.',
+      'ganzen Stand neu, nicht nur das Neue: Auftrag, Stand, Offenes, Fallen, wichtige Pfade und Kommandos. Keine Geheimnisse hineinschreiben.' +
+      (teilen ? ' Es wird mit allen Sitzungen geteilt (wissen.arbeitsstand), damit jede übernehmen kann: Offenes unter „## Offene Schritte“.' : ''),
     parameters: Type.Object({ inhalt: Type.String({ maxLength: BUCH_MAX }) }),
     // Ersetzen mit demselben Text ist wiederholbar.
     replay: 'safe',
@@ -226,7 +250,8 @@ export function kontextWerkzeuge({ env = process.env } = {}) {
       } catch (f) {
         return text(`Kontextbuch nicht gespeichert: ${String(f?.message ?? f).slice(0, 200)} (Ablage ${ablage}; FYOS_KONTEXT_DIR setzen).`);
       }
-      return text(`Kontextbuch gespeichert (${t.length} Zeichen).`, { zeichen: t.length });
+      const geteilt = darfTeilen && t.trim() ? await buchTeilen(hub, { agent, sitzung: id, text: t, ort }) : null;
+      return text(`Kontextbuch gespeichert (${t.length} Zeichen)${geteilt ? `, ${geteilt}` : ''}.`, { zeichen: t.length, ...(geteilt ? { geteilt } : {}) });
     },
   });
 

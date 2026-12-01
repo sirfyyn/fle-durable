@@ -1,6 +1,6 @@
 """Der echte Hub für die Vertragstests des Runners (25.10.2026, Entscheidung 583: Verträge nur gegen den echten Hub).
 
-Echt ist, was den Vertrag ausmacht: die Routen `mcp_hub.agent.agent_routen()` (Annahme, Eingang, Arbeitsbereiche) mit den Modulen
+Echt ist, was den Vertrag ausmacht: die Routen des Kern-Plugins `agent` (`AgentPlugin.routen()`, fyos-hub; bis 30.11.2026 `mcp_hub.agent.agent_routen()` der Hub-Kopie) (Annahme, Eingang, Arbeitsbereiche) mit den Modulen
 `_agentenstrom`, `_agenteneingang` und `_arbeitsbereiche`. Ersetzt ist allein der Speicher: Redis ist hier eine kleine Attrappe
 im Prozess (XADD, XREAD, XREVRANGE, SET/GET, Pipeline). Die Attrappe prüft nichts vom Vertrag; jede Ablehnung kommt aus dem Hub-Code.
 
@@ -91,10 +91,14 @@ def app_bauen():
     from starlette.responses import JSONResponse
     from starlette.routing import Route
 
-    from mcp_hub import agent
+    sys.path.insert(0, str(Path(__file__).resolve().parents[5] / "scripts"))
+    import _kern
+
+    _kern.kern()  # wirft KernFehlt: der Test ueberspringt dann mit Grund
+    from mcp_hub.plugins.agent import AgentPlugin
 
     r = SpeicherRedis()
-    agent.setze_redis(r)
+    agent = AgentPlugin({"agent": "persona"}, redis=r)
 
     async def strom(_request):
         with r._sperre:
@@ -109,7 +113,7 @@ def app_bauen():
     routen = [
         Route("/_test/strom", strom, methods=["GET"]),
         Route("/_test/zuruecksetzen", zuruecksetzen, methods=["POST"]),
-        *agent.agent_routen(),
+        *agent.routen(),
     ]
     return Starlette(routes=routen), r
 

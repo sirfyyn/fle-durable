@@ -140,7 +140,7 @@ Every call needs `Authorization: Bearer <token>` (or the page's cookie after a o
 | `GET /api/conversation` · `GET /api/stream` | the conversation, and its events as server-sent events |
 | `POST /api/abort` | stop the running turn |
 | `GET` · `POST /api/agenda` · `DELETE /api/agenda/<id>` · `POST /api/agenda/<id>/pause` | the agenda |
-| `POST /api/events` `{text, id?, von?, bezug?}` | webhook into the queue; `von` is who sends it, `bezug` what it refers to (the queue shows them as `from` and `ref`) |
+| `POST /api/events` `{text, id?, von?, bezug?}` | webhook into the queue; `von` is who sends it (`from` works too, as on FLE Link's Agent page), `bezug` what it refers to (the queue shows them as `from` and `ref`) |
 | `GET /api/queue` | what waits (`entries`), whether the model answers (`model`) |
 | `GET /api/approvals` · `POST /api/approvals/<id>` `{decision: granted\|refused, note?}` | approvals |
 | `POST /api/sitzung/code` with the header `X-FYOS-Agent: 1` | a one-time sign-in code for the page |
