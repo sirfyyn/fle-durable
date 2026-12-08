@@ -1,4 +1,6 @@
-[![FLE Link: run an agent next to your model](media/banner-flelink.jpg)](https://flelink.run)
+> **Not developed further (December 2026).** FLE Durable stays here as it is, under its licence, but gets no new
+> features. To run open models locally, use [FLE Link](https://flelink.run) with its OpenAI- and Anthropic-compatible
+> API and connect the coding agent or tool of your choice.
 
 <div align="center">
 
